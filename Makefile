@@ -1,4 +1,6 @@
 SHELL := /bin/bash
+# Fetch the Go version named in go.mod when the installed one is older.
+export GOTOOLCHAIN := auto
 VERSION ?= dev
 LDFLAGS := -s -w -X main.version=$(VERSION)
 UI_DIST := internal/webui/dist

@@ -34,7 +34,7 @@ Open port 8480 on the machine. The setup code is in `docker logs spudrouter`.
 
 ## Development
 
-Go 1.25, Node 24, `nft`, `dnsmasq`. Nothing here needs root or touches your own network.
+Go 1.26 (downloaded by `make` if yours is older), Node 24, `nft`, `dnsmasq`. Nothing here needs root or touches your own network.
 
 ```bash
 make setup

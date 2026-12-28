@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.25.x"
+          go-version: "1.26.x"
           check-latest: true
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -38,3 +38,15 @@ jobs:
       - run: go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...
       - run: npm audit --omit=dev --audit-level=high
         working-directory: web
+      - name: Image starts healthy in both modes
+        run: |
+          docker build -t spudrouter:ci .
+          cd deploy
+          export SPUDROUTER_IMAGE=spudrouter:ci
+          for files in compose.yaml compose.yaml:compose.managed.yaml; do
+            COMPOSE_FILE=$files docker compose up -d --wait --wait-timeout 60 || { docker logs spudrouter; exit 1; }
+            curl -fsS -o /dev/null http://127.0.0.1:8480/
+            docker logs spudrouter
+          done
+          docker exec spudrouter dnsmasq --version | head -n 1
+          docker exec spudrouter nft list tables
