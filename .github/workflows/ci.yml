@@ -1,0 +1,40 @@
+name: CI
+
+# release.yml calls the same checks for every version tag.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.25.x"
+          check-latest: true
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: make setup
+      - run: make check
+      - run: make test
+      - name: End-to-end routing in private namespaces
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nftables dnsmasq-base uidmap
+          # Ubuntu blocks unprivileged user namespaces by default.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          make test-net
+      - run: make build-linux
+      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...
+      - run: npm audit --omit=dev --audit-level=high
+        working-directory: web

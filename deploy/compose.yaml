@@ -1,0 +1,25 @@
+# Observe mode: spudrouter can see the network but the kernel refuses any change,
+# because the container does not hold NET_ADMIN.
+name: spudrouter
+services:
+  spudrouter:
+    image: ${SPUDROUTER_IMAGE:?set by the installer}
+    container_name: spudrouter
+    network_mode: host # a router must see the real network cards
+    restart: unless-stopped
+    read_only: true
+    tmpfs: [/tmp, /run]
+    cap_drop: [ALL]
+    cap_add:
+      - NET_RAW # latency checks and finding other DHCP servers
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      SPUDROUTER_LISTEN: ${SPUDROUTER_LISTEN:-:8480}
+      SPUDROUTER_HOSTS: ${SPUDROUTER_HOSTS:-}
+    volumes:
+      - data:/data
+    logging:
+      driver: json-file
+      options: { max-size: 5m, max-file: "3" }
+volumes:
+  data:

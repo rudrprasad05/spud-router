@@ -1,0 +1,239 @@
+// Package render turns a validated config into an nftables ruleset and a dnsmasq config.
+// It is pure: no system access, so its output can be shown before anything is applied.
+package render
+
+import (
+	"fmt"
+	"net"
+	"net/netip"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/spud/router/internal/config"
+)
+
+// Table is the only nftables table this program owns.
+const Table = "spudrouter"
+
+// Resolved is a config with hardware addresses mapped to the interface names in use now.
+type Resolved struct {
+	Config config.Config
+	WAN    []string
+	Nets   []Net
+}
+
+type Net struct {
+	config.Network
+	Parent string // interface name of the card
+	Link   string // interface that carries this network (the card, or its VLAN link)
+}
+
+func LinkName(parent string, vlan int) string {
+	if vlan == 0 {
+		return parent
+	}
+	if n := fmt.Sprintf("%s.%d", parent, vlan); len(n) <= 15 {
+		return n
+	}
+	return fmt.Sprintf("spud%d", vlan)
+}
+
+func quoted(names []string) string {
+	q := make([]string, len(names))
+	for i, n := range names {
+		q[i] = strconv.Quote(n)
+	}
+	return strings.Join(q, ", ")
+}
+
+func set(b *strings.Builder, name, typ string, elems []string) {
+	fmt.Fprintf(b, "\tset %s {\n\t\ttype %s\n", name, typ)
+	if len(elems) > 0 {
+		fmt.Fprintf(b, "\t\telements = { %s }\n", strings.Join(elems, ", "))
+	}
+	b.WriteString("\t}\n")
+}
+
+// NFT renders one atomic transaction that replaces only our own table.
+func NFT(r Resolved) string {
+	var macs, ips, lans, subnets []string
+	for _, d := range r.Config.Blocked {
+		if ip, ok := strings.CutPrefix(d, "ip:"); ok {
+			ips = append(ips, ip)
+		} else {
+			macs = append(macs, d)
+		}
+	}
+	for _, n := range r.Nets {
+		lans = append(lans, n.Link)
+		subnets = append(subnets, n.Prefix().Masked().String())
+	}
+	sort.Strings(macs)
+	sort.Strings(ips)
+
+	var b strings.Builder
+	p := func(f string, a ...any) { fmt.Fprintf(&b, f+"\n", a...) }
+	// Declaring the table first makes the delete valid when it does not exist yet.
+	p("table inet %s {}\ndelete table inet %s\ntable inet %s {", Table, Table, Table)
+	names := func(l []string) []string {
+		if len(l) == 0 {
+			return nil
+		}
+		return []string{quoted(l)}
+	}
+	set(&b, "wan", "ifname", names(r.WAN))
+	set(&b, "lan", "ifname", names(lans))
+	set(&b, "blocked_mac", "ether_addr", macs)
+	set(&b, "blocked_ip", "ipv4_addr", ips)
+	for _, s := range []string{"up", "down"} {
+		p("\tset %s {\n\t\ttype ipv4_addr\n\t\tsize 8192\n\t\tflags dynamic\n\t}", s)
+	}
+
+	p("\tchain input {\n\t\ttype filter hook input priority filter - 5; policy accept;")
+	p("\t\tiifname @lan ether saddr @blocked_mac drop")
+	p("\t\tiifname @lan ip saddr @blocked_ip drop")
+	p("\t\tct state established,related accept")
+	p("\t\tiifname @wan jump from_wan")
+	for _, n := range r.Nets {
+		if n.Access != config.AccessFull {
+			p("\t\tiifname %q jump to_router", n.Link)
+		}
+	}
+	p("\t}")
+
+	p("\tchain from_wan {")
+	p("\t\tct state invalid drop")
+	p("\t\tmeta l4proto { icmp, ipv6-icmp } accept")
+	p("\t\tudp sport 67 udp dport 68 accept")
+	p("\t\tudp sport 547 udp dport 546 accept")
+	for _, o := range r.Config.OpenPorts {
+		p("\t\t%s dport %d accept", o.Proto, o.Port)
+	}
+	p("\t\tcounter drop\n\t}")
+
+	// Restricted networks may use DHCP, DNS and ping on the router, nothing else.
+	p("\tchain to_router {")
+	p("\t\tudp dport { 53, 67 } accept\n\t\ttcp dport 53 accept")
+	p("\t\tmeta l4proto { icmp, ipv6-icmp } accept")
+	p("\t\tcounter drop\n\t}")
+
+	p("\tchain forward {\n\t\ttype filter hook forward priority filter - 5; policy accept;")
+	p("\t\tiifname @lan ether saddr @blocked_mac drop")
+	p("\t\tiifname @lan ip saddr @blocked_ip drop")
+	p("\t\toifname @lan ip daddr @blocked_ip drop")
+	p("\t\tct state established,related accept")
+	p("\t\tiifname @wan ct state invalid drop")
+	// Port forwards, and container ports the owner published with Docker.
+	p("\t\tiifname @wan ct status dnat accept")
+	p("\t\tiifname @wan oifname @lan counter drop")
+	for _, n := range r.Nets {
+		switch n.Access {
+		case config.AccessInternet:
+			p("\t\tiifname %q oifname @wan accept", n.Link)
+			p("\t\tiifname %q counter drop", n.Link)
+		case config.AccessIsolated:
+			p("\t\tiifname %q counter drop", n.Link)
+		}
+	}
+	p("\t}")
+
+	// Runs after every filter, so only traffic that really passed is counted.
+	p("\tchain account {\n\t\ttype filter hook forward priority filter + 10; policy accept;")
+	p("\t\tiifname @lan oifname @wan update @up { ip saddr counter }")
+	p("\t\tiifname @wan oifname @lan update @down { ip daddr counter }\n\t}")
+
+	p("\tchain dstnat {\n\t\ttype nat hook prerouting priority dstnat - 5; policy accept;")
+	for _, f := range r.Config.Forwards {
+		p("\t\tiifname @wan %s dport %d dnat ip to %s:%d", f.Proto, f.Port, f.ToIP, f.ToPort)
+	}
+	p("\t}")
+	p("\tchain srcnat {\n\t\ttype nat hook postrouting priority srcnat - 5; policy accept;")
+	if len(subnets) > 0 {
+		p("\t\tip saddr { %s } oifname @wan masquerade", strings.Join(subnets, ", "))
+	}
+	p("\t}\n}")
+	return b.String()
+}
+
+// NeedsDnsmasq reports whether any built-in service is wanted.
+func NeedsDnsmasq(r Resolved) bool {
+	if len(r.Nets) == 0 {
+		return false
+	}
+	if r.Config.DNS.Mode == config.ServiceBuiltin {
+		return true
+	}
+	return ServesDHCP(r)
+}
+
+func ServesDHCP(r Resolved) bool {
+	for _, n := range r.Nets {
+		if n.DHCP.Mode == config.ServiceBuiltin {
+			return true
+		}
+	}
+	return false
+}
+
+func Dnsmasq(r Resolved, dir string) string {
+	var b strings.Builder
+	p := func(f string, a ...any) { fmt.Fprintf(&b, f+"\n", a...) }
+	p("# Written by spudrouter. Changes made here are overwritten.")
+	p("keep-in-foreground\nlog-facility=-\nuser=root\ngroup=root\nno-resolv\nno-hosts\nno-poll\nbind-dynamic\nexcept-interface=lo")
+	p("pid-file=%s", filepath.Join(dir, "dnsmasq.pid"))
+	for _, n := range r.Nets {
+		p("interface=%s", n.Link)
+		if n.DHCP.Mode != config.ServiceBuiltin {
+			p("no-dhcp-interface=%s", n.Link)
+		}
+	}
+	if r.Config.DNS.Mode == config.ServiceBuiltin {
+		p("port=53\ndomain-needed\nbogus-priv\nstop-dns-rebind\ncache-size=5000\nexpand-hosts\nlocal=/%s/", r.Config.Domain)
+		for _, u := range r.Config.DNS.Upstreams {
+			p("server=%s", u)
+		}
+		// Reserved names resolve even before the device asks for its address.
+		for _, v := range r.Config.Reservations {
+			if v.Name != "" {
+				p("host-record=%s,%s.%s,%s", v.Name, v.Name, r.Config.Domain, v.IP)
+			}
+		}
+	} else {
+		p("port=0")
+	}
+	p("domain=%s", r.Config.Domain)
+	if !ServesDHCP(r) {
+		return b.String()
+	}
+	p("dhcp-authoritative\ndhcp-leasefile=%s", filepath.Join(dir, "leases"))
+	for _, n := range r.Nets {
+		if n.DHCP.Mode != config.ServiceBuiltin {
+			continue
+		}
+		pre := n.Prefix()
+		dns := n.DHCP.DNS
+		if len(dns) == 0 {
+			dns = []string{pre.Addr().String()}
+		}
+		mask := net.IP(net.CIDRMask(pre.Bits(), 32)).String()
+		p("dhcp-range=set:%s,%s,%s,%s,%dm", n.ID, n.DHCP.Start, n.DHCP.End, mask, n.DHCP.LeaseMinutes)
+		p("dhcp-option=tag:%s,option:router,%s", n.ID, pre.Addr())
+		p("dhcp-option=tag:%s,option:dns-server,%s", n.ID, strings.Join(dns, ","))
+	}
+	for _, v := range r.Config.Reservations {
+		// Skip hosts whose network is absent or served elsewhere.
+		a, _ := netip.ParseAddr(v.IP)
+		for _, n := range r.Nets {
+			if n.DHCP.Mode == config.ServiceBuiltin && n.Prefix().Contains(a) {
+				s := v.MAC + "," + v.IP
+				if v.Name != "" {
+					s += "," + v.Name
+				}
+				p("dhcp-host=%s", s)
+			}
+		}
+	}
+	return b.String()
+}

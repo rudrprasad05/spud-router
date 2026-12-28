@@ -1,0 +1,77 @@
+// Package events is the activity log: a bounded list persisted as JSON.
+package events
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+)
+
+type Event struct {
+	At    int64  `json:"at"`
+	Level string `json:"level"` // info | warning | error
+	Kind  string `json:"kind"`  // device | card | config | service | security
+	Text  string `json:"text"`
+}
+
+const keep = 500
+
+type Log struct {
+	mu   sync.Mutex
+	path string
+	list []Event
+}
+
+func Open(dir string) *Log {
+	l := &Log{path: filepath.Join(dir, "events.json"), list: []Event{}}
+	if b, err := os.ReadFile(l.path); err == nil {
+		_ = json.Unmarshal(b, &l.list)
+	}
+	return l
+}
+
+func (l *Log) Add(level, kind, text string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.list = append(l.list, Event{time.Now().Unix(), level, kind, text})
+	if n := len(l.list) - keep; n > 0 {
+		l.list = append([]Event{}, l.list[n:]...)
+	}
+	_ = WriteJSON(l.path, l.list)
+}
+
+// List returns newest first.
+func (l *Log) List() []Event {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	out := make([]Event, len(l.list))
+	for i, e := range l.list {
+		out[len(l.list)-1-i] = e
+	}
+	return out
+}
+
+// WriteJSON replaces path atomically, so a power cut never leaves half a file.
+func WriteJSON(path string, v any) error {
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), ".tmp-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if _, err = f.Write(b); err == nil {
+		err = f.Sync()
+	}
+	if e := f.Close(); err == nil {
+		err = e
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), path)
+}

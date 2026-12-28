@@ -1,0 +1,8 @@
+# Added on top of compose.yaml when spudrouter may manage the network.
+# Taking over is still a separate, confirmed step in the panel.
+services:
+  spudrouter:
+    cap_add:
+      - NET_ADMIN # firewall table, VLANs and addresses
+      - NET_BIND_SERVICE # DNS and DHCP ports
+      - SETGID # dnsmasq drops its extra groups at start

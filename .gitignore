@@ -1,0 +1,15 @@
+bin/
+/dist/
+.cache/
+.env
+.env.local
+*.test
+.vscode/
+.DS_Store
+internal/webui/dist/*
+!internal/webui/dist/.gitkeep
+web/node_modules/
+web/build/
+# The release signing key must never be committed
+*.key
+*.pem

@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# Installs the newest signed release, checks its health, and goes back if it fails.
+# It runs on the host, so the container never needs access to the Docker socket.
+#   spudrouter-update            install a newer release if there is one
+#   spudrouter-update --retry    also try a version that failed before
+set -euo pipefail
+home="${SPUDROUTER_HOME:-/opt/spudrouter}"
+base="${SPUDROUTER_RELEASE_BASE:-https://github.com/rudrprasad05/spud-router/releases/latest/download}"
+wait_s="${SPUDROUTER_HEALTH_WAIT:-90}"
+cd "$home"
+exec 9>"$home/.lock"
+flock -n 9 || { echo "another update is running"; exit 0; }
+work="$(mktemp -d)"
+say() { echo "spudrouter-update: $*"; }
+die() { say "$*" >&2; exit 1; }
+
+get() { curl -fsSL --retry 3 --max-time 60 --max-filesize 65536 -o "$work/$1" "$base/$1"; }
+get manifest.txt || die "cannot download the release manifest"
+get manifest.txt.sig || die "cannot download the signature"
+base64 -d "$work/manifest.txt.sig" >"$work/sig" 2>/dev/null || die "the signature is damaged"
+openssl pkeyutl -verify -pubin -inkey "$home/release.pub" -rawin -in "$work/manifest.txt" -sigfile "$work/sig" >/dev/null 2>&1 ||
+  die "the signature does not match. Nothing was installed."
+
+# Read as data, never sourced. Every value must have exactly the expected form.
+field() { sed -n "s/^$1=//p" "$work/manifest.txt" | head -n 1; }
+version="$(field version)" image="$(field image)" expires="$(field expires)"
+[[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "unexpected version in the manifest"
+[[ "$image" =~ ^[a-z0-9./_-]+@sha256:[0-9a-f]{64}$ ]] || die "unexpected image in the manifest"
+[[ "$expires" =~ ^[0-9]+$ ]] || die "unexpected expiry in the manifest"
+[ "$(date +%s)" -lt "$expires" ] || die "the manifest has expired"
+
+current="$(cat version 2>/dev/null || echo v0.0.0)"
+[ "$version" != "$current" ] || { say "$current is up to date"; exit 0; }
+[ "$(printf '%s\n' "$current" "$version" | sort -V | tail -n 1)" = "$version" ] || die "refusing to go back from $current to $version"
+if [ "${1:-}" != --retry ] && grep -qxF "$version" failed 2>/dev/null; then
+  say "$version failed before and is held back. Use --retry to try again."
+  exit 0
+fi
+
+set_image() {
+  { grep -v '^SPUDROUTER_IMAGE=' .env || true; echo "SPUDROUTER_IMAGE=$1"; } >"$home/.env.new"
+  mv "$home/.env.new" "$home/.env"
+}
+healthy() { # version
+  local end=$((SECONDS + wait_s))
+  while [ $SECONDS -lt $end ]; do
+    if [ "$(docker inspect -f '{{.State.Health.Status}}' spudrouter 2>/dev/null)" = healthy ] &&
+      [ "$(docker exec spudrouter spudrouter version 2>/dev/null)" = "$1" ]; then return 0; fi
+    sleep 2
+  done
+  return 1
+}
+
+old="$(sed -n 's/^SPUDROUTER_IMAGE=//p' .env | head -n 1)"
+say "installing $version"
+docker pull -q "$image" >/dev/null || die "cannot download the image. $current keeps running."
+set_image "$image"
+if docker compose up -d >/dev/null 2>&1 && healthy "$version"; then
+  echo "$version" >version
+  say "now running $version"
+  exit 0
+fi
+echo "$version" >>failed
+[ -n "$old" ] || die "$version did not become healthy, and there is no earlier version"
+set_image "$old"
+docker compose up -d >/dev/null 2>&1 || die "$version failed, and $current did not start again"
+healthy "$current" || die "$version failed. $current was started again but is not healthy."
+die "$version did not become healthy. $current is running again."
