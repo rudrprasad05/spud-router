@@ -1,6 +1,8 @@
 # Changelog
 
-## v0.2.1
+## v0.2.2
+
+v0.2.1 was tagged but never published, because its release checks failed. Its changes are all here.
 
 An independent review of v0.2.0 found the problems below. Each fix has a test.
 

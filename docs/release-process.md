@@ -13,7 +13,7 @@
 ```bash
 make check test test-net        # GitHub does not check pushes to main
 git push origin main
-git tag v0.2.1 && git push origin v0.2.1
+git tag v0.2.2 && git push origin v0.2.2
 ```
 
 Only a tag of the form `v0.0.0` starts GitHub Actions. If a check fails, nothing is published.
@@ -43,5 +43,5 @@ panel shows failed, held and overdue updates.
 The updater runs on the host because a container that can replace itself needs the Docker socket,
 which is the same as root on the machine.
 
-Since v0.2.1 a release also updates the compose files, the updater and the services in `/opt/spudrouter`.
+Since v0.2.2 a release also updates the compose files, the updater and the services in `/opt/spudrouter`.
 Your choices in `.env` stay. Older installations need the new `install.sh` once.

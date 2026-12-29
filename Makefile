@@ -52,7 +52,8 @@ test:
 	cd web && npm test
 	scripts/test-update.sh
 
-test-net:
+# The tests open the dashboard, so it has to be in the binary.
+test-net: ui
 	scripts/test-netns.sh
 
 test-image: image
