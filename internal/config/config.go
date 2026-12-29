@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	_ "time/tzdata" // the container has no time zone files
@@ -50,6 +51,7 @@ type Config struct {
 	Reservations []Reservation     `json:"reservations"`
 	Forwards     []Forward         `json:"forwards"`
 	OpenPorts    []OpenPort        `json:"openPorts"`
+	Rules        []Rule            `json:"rules"`   // exceptions between networks; the first match decides
 	Blocked      []string          `json:"blocked"` // device ids: a MAC, or "ip:<address>"
 	WANs         []WAN             `json:"wans"`    // internet connections, most wanted first
 	Limits       []Limit           `json:"limits"`
@@ -91,6 +93,20 @@ type Schedule struct {
 type DNS struct {
 	Mode      string   `json:"mode"`
 	Upstreams []string `json:"upstreams"`
+	// Records answer for names of the owner. "*.home.lan" covers everything below home.lan.
+	Records []Record `json:"records"`
+	// Zones send questions about one domain to another server.
+	Zones []Zone `json:"zones"`
+}
+
+type Record struct {
+	Name string `json:"name"`
+	IP   string `json:"ip"`
+}
+
+type Zone struct {
+	Domain string `json:"domain"`
+	Server string `json:"server"`
 }
 
 type Network struct {
@@ -119,11 +135,92 @@ type Reservation struct {
 }
 
 type Forward struct {
+	Name    string `json:"name"`
+	Proto   string `json:"proto"` // tcp, udp or both
+	Port    int    `json:"port"`
+	PortEnd int    `json:"portEnd"` // last port of a range, or 0
+	ToIP    string `json:"toIp"`
+	ToPort  int    `json:"toPort"` // the same as Port for a range
+	Source  string `json:"source"` // only from this address or network; empty is everybody
+	Off     bool   `json:"off"`
+}
+
+func (f Forward) last() int { return max(f.Port, f.PortEnd) }
+
+// Protos lists the protocols of a forward or rule.
+func Protos(p string) []string {
+	if p == "both" {
+		return []string{"tcp", "udp"}
+	}
+	return []string{p}
+}
+
+const (
+	RuleAllow = "allow"
+	RuleDeny  = "deny"
+
+	ToInternet = "internet"
+	ToRouter   = "router"
+)
+
+// Rule allows or denies new connections from a network, before its access level applies.
+type Rule struct {
 	Name   string `json:"name"`
-	Proto  string `json:"proto"`
-	Port   int    `json:"port"`
+	Action string `json:"action"`
+	From   string `json:"from"`   // network id
+	FromIP string `json:"fromIp"` // one address or a smaller network in it; empty is all
+	To     string `json:"to"`     // network id, "internet" or "router"
 	ToIP   string `json:"toIp"`
-	ToPort int    `json:"toPort"`
+	Proto  string `json:"proto"` // any, tcp, udp, both or icmp
+	Ports  string `json:"ports"` // such as "80, 443, 8000-8100"; empty is all
+	Off    bool   `json:"off"`
+}
+
+// ParsePorts reads a list of ports and ranges.
+func ParsePorts(s string) ([]string, error) {
+	var out []string
+	last := 0
+	var spans [][2]int
+	for p := range strings.SplitSeq(s, ",") {
+		if p = strings.TrimSpace(p); p == "" {
+			continue
+		}
+		a, b, isRange := strings.Cut(p, "-")
+		x, e1 := strconv.Atoi(strings.TrimSpace(a))
+		y := x
+		var e2 error
+		if isRange {
+			y, e2 = strconv.Atoi(strings.TrimSpace(b))
+		}
+		if e1 != nil || e2 != nil || !validPort(x) || !validPort(y) || y < x {
+			return nil, fmt.Errorf("%q is not a port or a range such as 8000-8100", p)
+		}
+		spans = append(spans, [2]int{x, y})
+	}
+	slices.SortFunc(spans, func(a, b [2]int) int { return a[0] - b[0] })
+	for _, s := range spans {
+		if s[0] <= last {
+			return nil, fmt.Errorf("port %d is listed twice", s[0])
+		}
+		if last = s[1]; s[0] == s[1] {
+			out = append(out, strconv.Itoa(s[0]))
+		} else {
+			out = append(out, fmt.Sprintf("%d-%d", s[0], s[1]))
+		}
+	}
+	return out, nil
+}
+
+// ParseSource reads an IPv4 address or network in the form nftables expects.
+func ParseSource(s string) (netip.Prefix, error) {
+	if a, err := netip.ParseAddr(s); err == nil && a.Is4() {
+		return netip.PrefixFrom(a, 32), nil
+	}
+	p, err := netip.ParsePrefix(s)
+	if err != nil || !p.Addr().Is4() || p != p.Masked() {
+		return p, fmt.Errorf("%q is not an address or a network such as 198.51.100.0/24", s)
+	}
+	return p, nil
 }
 
 // OpenPort is a service on the router itself that the internet side may reach.
@@ -160,6 +257,15 @@ func Normalize(c Config) Config {
 	}
 	c.Forwards = append([]Forward{}, c.Forwards...)
 	c.OpenPorts = append([]OpenPort{}, c.OpenPorts...)
+	c.Rules = append([]Rule{}, c.Rules...)
+	c.DNS.Records = append([]Record{}, c.DNS.Records...)
+	for i := range c.DNS.Records {
+		c.DNS.Records[i].Name = strings.ToLower(strings.TrimSpace(c.DNS.Records[i].Name))
+	}
+	c.DNS.Zones = append([]Zone{}, c.DNS.Zones...)
+	for i := range c.DNS.Zones {
+		c.DNS.Zones[i].Domain = strings.ToLower(strings.TrimSpace(c.DNS.Zones[i].Domain))
+	}
 	c.Blocked = append([]string{}, c.Blocked...)
 	for i := range c.Blocked {
 		c.Blocked[i] = strings.ToLower(c.Blocked[i])
@@ -415,31 +521,74 @@ func (c Config) Validate() error {
 		}
 	}
 
-	fw := map[string]bool{}
-	for _, f := range c.Forwards {
+	names = map[string]bool{}
+	for _, r := range c.DNS.Records {
+		if n := strings.TrimPrefix(r.Name, "*."); len(n) > 200 || !domainRE.MatchString(n) {
+			bad("DNS name %q is not valid", r.Name)
+		}
+		if _, err := IPv4(r.IP); err != nil {
+			bad("DNS name %s: %v", r.Name, err)
+		}
+		if names[r.Name+" "+r.IP] {
+			bad("DNS name %s is listed twice", r.Name)
+		}
+		names[r.Name+" "+r.IP] = true
+	}
+	names = map[string]bool{}
+	for _, z := range c.DNS.Zones {
+		if len(z.Domain) > 200 || !domainRE.MatchString(z.Domain) || names[z.Domain] {
+			bad("DNS domain %q is not valid or listed twice", z.Domain)
+		}
+		names[z.Domain] = true
+		if _, err := IPv4(z.Server); err != nil {
+			bad("DNS server for %s: %v", z.Domain, err)
+		}
+	}
+	names = map[string]bool{}
+	for _, r := range c.Rules {
+		if names[r.Name] {
+			bad("two rules are called %q", r.Name)
+		}
+		names[r.Name] = true
+		c.validateRule(r, ids, bad)
+	}
+
+	for i, f := range c.Forwards {
 		if !ValidLabel(f.Name) {
 			bad("port forward name %q is not usable", f.Name)
 		}
-		if !validProto(f.Proto) || !validPort(f.Port) || !validPort(f.ToPort) {
+		if f.Proto != "both" && !validProto(f.Proto) || !validPort(f.Port) || !validPort(f.ToPort) {
 			bad("%s: choose TCP or UDP and ports from 1 to 65535", f.Name)
+		}
+		if f.PortEnd != 0 && (!validPort(f.PortEnd) || f.PortEnd <= f.Port) {
+			bad("%s: the port range ends before it starts", f.Name)
+		} else if f.PortEnd != 0 && f.ToPort != f.Port {
+			bad("%s: a range keeps its port numbers on the device", f.Name)
+		}
+		if f.Source != "" {
+			if _, err := ParseSource(f.Source); err != nil {
+				bad("%s: %v", f.Name, err)
+			}
 		}
 		if a, err := IPv4(f.ToIP); err != nil {
 			bad("%s: %v", f.Name, err)
 		} else if c.networkOf(a) == nil {
 			bad("%s: %s is not in any network", f.Name, a)
 		}
-		k := fmt.Sprintf("%s/%d", f.Proto, f.Port)
-		if fw[k] {
-			bad("port %s is forwarded twice", k)
+		for _, o := range c.Forwards[:i] {
+			if !f.Off && !o.Off && f.Source == o.Source && sharedProto(f.Proto, o.Proto) && f.Port <= o.last() && o.Port <= f.last() {
+				bad("%s and %s forward the same port", o.Name, f.Name)
+			}
 		}
-		fw[k] = true
 	}
 	for _, o := range c.OpenPorts {
 		if !ValidLabel(o.Name) || !validProto(o.Proto) || !validPort(o.Port) {
 			bad("open port %q: needs a name, TCP or UDP, and a port from 1 to 65535", o.Name)
 		}
-		if fw[fmt.Sprintf("%s/%d", o.Proto, o.Port)] {
-			bad("port %s/%d is both forwarded and open on the router", o.Proto, o.Port)
+		for _, f := range c.Forwards {
+			if !f.Off && sharedProto(f.Proto, o.Proto) && f.Port <= o.Port && o.Port <= f.last() {
+				bad("port %s/%d is both forwarded and open on the router", o.Proto, o.Port)
+			}
 		}
 	}
 	if c.FailbackMinutes < 0 || c.FailbackMinutes > 24*60 {
@@ -536,6 +685,59 @@ func (c Config) Validate() error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+func sharedProto(a, b string) bool { return a == b || a == "both" || b == "both" }
+
+func (c Config) validateRule(r Rule, ids map[string]bool, bad func(string, ...any)) {
+	if !ValidLabel(r.Name) {
+		bad("rule name %q is not usable", r.Name)
+	}
+	if r.Action != RuleAllow && r.Action != RuleDeny {
+		bad("%s: choose allow or deny", r.Name)
+	}
+	if !ids[r.From] {
+		bad("%s: %q is not a network", r.Name, r.From)
+	}
+	if !ids[r.To] && r.To != ToInternet && r.To != ToRouter {
+		bad("%s: %q is not a network", r.Name, r.To)
+	}
+	if r.From == r.To {
+		bad("%s: devices in one network talk to each other directly, so the router cannot decide about it", r.Name)
+	}
+	inside := func(ip, network string) {
+		p, err := ParseSource(ip)
+		if err != nil {
+			bad("%s: %v", r.Name, err)
+			return
+		}
+		for _, n := range c.Networks {
+			if n.ID == network && !(n.Prefix().Overlaps(p) && p.Bits() >= n.Prefix().Bits()) {
+				bad("%s: %s is not in %s", r.Name, ip, n.Name)
+			}
+		}
+	}
+	if r.FromIP != "" {
+		inside(r.FromIP, r.From)
+	}
+	if r.ToIP != "" {
+		if r.To == ToRouter {
+			bad("%s: the router needs no address", r.Name)
+		}
+		inside(r.ToIP, r.To)
+	}
+	switch r.Proto {
+	case "any", "icmp":
+		if strings.TrimSpace(r.Ports) != "" {
+			bad("%s: ports need TCP or UDP", r.Name)
+		}
+	case "tcp", "udp", "both":
+		if _, err := ParsePorts(r.Ports); err != nil {
+			bad("%s: %v", r.Name, err)
+		}
+	default:
+		bad("%s: unknown protocol %q", r.Name, r.Proto)
+	}
 }
 
 func (c Config) networkOf(a netip.Addr) *Network {

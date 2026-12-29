@@ -9,7 +9,7 @@ if [ "${1:-}" != inner ]; then
   go build -o "$bin/spudrouter" ./cmd/spudrouter
   # The scenarios share nothing, so they run side by side.
   pids=(); rc=0
-  for s in ${ONLY:-safety routing guard damage wan lines limits strict rules}; do
+  for s in ${ONLY:-safety routing guard damage features wan lines limits strict rules}; do
     mkdir "$bin/$s"; cp "$bin/spudrouter" "$bin/$s/"
     unshare -Urnm --map-auto --pid --fork --kill-child --mount-proc "$0" inner "$bin/$s" $s >"$bin/$s.out" 2>&1 & pids+=($!)
   done
@@ -118,7 +118,7 @@ change() { # apply and confirm; a refused change must never look like a passed t
 
 case $scenario in wan | lines | limits | strict | rules) . scripts/test-wan.sh; exit ;; esac
 
-case $scenario in guard | damage) . scripts/test-guard.sh; exit ;; esac
+case $scenario in guard | damage) . scripts/test-guard.sh; exit ;; features) . scripts/test-features.sh; exit ;; esac
 
 if [ $scenario = safety ]; then
 before=$(nft list ruleset; ip -4 addr; ip -4 route)

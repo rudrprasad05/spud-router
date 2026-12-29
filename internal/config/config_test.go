@@ -42,14 +42,19 @@ func TestValidate(t *testing.T) {
 		"id injection":        {func(c *Config) { c.Networks[0].ID = "a,b" }, "invalid"},
 		"reservation outside": {func(c *Config) { c.Reservations = []Reservation{{mac, "10.0.0.5", ""}} }, "not in any network"},
 		"reservation twice":   {func(c *Config) { c.Reservations = []Reservation{{mac, "192.168.70.5", ""}, {mac, "192.168.70.6", ""}} }, "twice"},
-		"forward twice":       {func(c *Config) { f := Forward{"x", "tcp", 80, "192.168.70.5", 80}; c.Forwards = []Forward{f, f} }, "forwarded twice"},
-		"forward outside":     {func(c *Config) { c.Forwards = []Forward{{"x", "tcp", 80, "1.2.3.4", 80}} }, "not in any network"},
-		"limit injection":     {func(c *Config) { c.Limits = []Limit{{"device:} drop", 100, 0}} }, "not a device"},
-		"limit no network":    {func(c *Config) { c.Limits = []Limit{{"network:x", 100, 0}} }, "not a device"},
-		"limit too slow":      {func(c *Config) { c.Limits = []Limit{{"network:home", 1, 0}} }, "between 0.064"},
-		"limit empty":         {func(c *Config) { c.Limits = []Limit{{"network:home", 0, 0}} }, "no speed"},
-		"minimum too high":    {func(c *Config) { c.WANs = []WAN{{MAC: mac, Down: 1000, MinDown: 2000, ResetDay: 1, AtLimit: "stop"}} }, "above its own"},
-		"reset day":           {func(c *Config) { c.WANs = []WAN{{MAC: mac, ResetDay: 31, AtLimit: "stop"}} }, "reset day"},
+		"forward twice": {func(c *Config) {
+			f := Forward{Name: "x", Proto: "tcp", Port: 80, ToIP: "192.168.70.5", ToPort: 80}
+			c.Forwards = []Forward{f, f}
+		}, "same port"},
+		"forward outside": {func(c *Config) {
+			c.Forwards = []Forward{{Name: "x", Proto: "tcp", Port: 80, ToIP: "1.2.3.4", ToPort: 80}}
+		}, "not in any network"},
+		"limit injection":  {func(c *Config) { c.Limits = []Limit{{"device:} drop", 100, 0}} }, "not a device"},
+		"limit no network": {func(c *Config) { c.Limits = []Limit{{"network:x", 100, 0}} }, "not a device"},
+		"limit too slow":   {func(c *Config) { c.Limits = []Limit{{"network:home", 1, 0}} }, "between 0.064"},
+		"limit empty":      {func(c *Config) { c.Limits = []Limit{{"network:home", 0, 0}} }, "no speed"},
+		"minimum too high": {func(c *Config) { c.WANs = []WAN{{MAC: mac, Down: 1000, MinDown: 2000, ResetDay: 1, AtLimit: "stop"}} }, "above its own"},
+		"reset day":        {func(c *Config) { c.WANs = []WAN{{MAC: mac, ResetDay: 31, AtLimit: "stop"}} }, "reset day"},
 		"schedule time": {func(c *Config) {
 			c.Schedules = []Schedule{{"Night", []string{"network:home"}, []int{1}, "9:00", "24:00"}}
 		}, "two different times"},

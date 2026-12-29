@@ -154,6 +154,7 @@ func NFT(r Resolved) string {
 	p("\t\tct state established,related accept")
 	p("\t\tiifname \"lo\" accept")
 	p("\t\tiifname @wan jump from_wan")
+	rules(p, r, true)
 	for _, n := range r.Nets {
 		if n.Access != config.AccessFull {
 			p("\t\tiifname %q jump to_router", n.Link)
@@ -200,7 +201,8 @@ func NFT(r Resolved) string {
 	// Port forwards, and container ports the owner published with Docker.
 	p("\t\tiifname @wan ct status dnat accept")
 	p("\t\tiifname @wan counter drop")
-	hair := len(r.Config.Forwards) > 0 && len(subnets) > 0
+	hair := slices.ContainsFunc(r.Config.Forwards, func(f config.Forward) bool { return !f.Off }) && len(subnets) > 0
+	rules(p, r, false)
 	for _, n := range r.Nets {
 		if n.Access != config.AccessFull {
 			// The DNS server these devices were given may be a container on this router, or
@@ -237,9 +239,21 @@ func NFT(r Resolved) string {
 
 	p("\tchain dstnat {\n\t\ttype nat hook prerouting priority dstnat - 5; policy accept;")
 	for _, f := range r.Config.Forwards {
-		p("\t\tiifname @wan %s dport %d dnat ip to %s:%d", f.Proto, f.Port, f.ToIP, f.ToPort)
-		if hair {
-			p("\t\tiifname @lan ip daddr @wan_ip %s dport %d dnat ip to %s:%d", f.Proto, f.Port, f.ToIP, f.ToPort)
+		if f.Off {
+			continue
+		}
+		from, ports, to := "", strconv.Itoa(f.Port), fmt.Sprintf("%s:%d", f.ToIP, f.ToPort)
+		if f.Source != "" {
+			from = "ip saddr " + source(f.Source) + " "
+		}
+		if f.PortEnd > 0 { // without a port the original one is kept
+			ports, to = fmt.Sprintf("%d-%d", f.Port, f.PortEnd), f.ToIP
+		}
+		for _, proto := range config.Protos(f.Proto) {
+			p("\t\tiifname @wan %s%s dport %s dnat ip to %s", from, proto, ports, to)
+			if hair {
+				p("\t\tiifname @lan ip daddr @wan_ip %s dport %s dnat ip to %s", proto, ports, to)
+			}
 		}
 	}
 	p("\t}")
@@ -253,6 +267,60 @@ func NFT(r Resolved) string {
 	}
 	p("\t}\n}")
 	return b.String()
+}
+
+func source(s string) string {
+	p, _ := config.ParseSource(s)
+	if p.Bits() == 32 {
+		return p.Addr().String()
+	}
+	return p.String()
+}
+
+// rules renders the owner's exceptions: those to the router itself, or all others.
+func rules(p func(string, ...any), r Resolved, router bool) {
+	link := func(id string) string {
+		for _, n := range r.Nets {
+			if n.ID == id {
+				return n.Link
+			}
+		}
+		return ""
+	}
+	for _, x := range r.Config.Rules {
+		from := link(x.From)
+		if x.Off || from == "" || router != (x.To == config.ToRouter) {
+			continue
+		}
+		m := fmt.Sprintf("iifname %q", from)
+		if x.FromIP != "" {
+			m += " ip saddr " + source(x.FromIP)
+		}
+		switch x.To {
+		case config.ToRouter:
+		case config.ToInternet:
+			m += " oifname @wan"
+		default:
+			to := link(x.To)
+			if to == "" {
+				continue // its card is not plugged in
+			}
+			m += fmt.Sprintf(" oifname %q", to)
+		}
+		if x.ToIP != "" {
+			m += " ip daddr " + source(x.ToIP)
+		}
+		switch ports, _ := config.ParsePorts(x.Ports); {
+		case x.Proto == "icmp":
+			m += " meta l4proto icmp"
+		case x.Proto == "any":
+		case len(ports) > 0:
+			m += fmt.Sprintf(" meta l4proto { %s } th dport { %s }", strings.Join(config.Protos(x.Proto), ", "), strings.Join(ports, ", "))
+		default:
+			m += fmt.Sprintf(" meta l4proto { %s }", strings.Join(config.Protos(x.Proto), ", "))
+		}
+		p("\t\t%s counter %s", m, map[string]string{config.RuleAllow: "accept", config.RuleDeny: "drop"}[x.Action])
+	}
 }
 
 // Rules renders the parts of the ruleset that only change with the configuration or the cards.
@@ -314,6 +382,17 @@ func Dnsmasq(r Resolved, dir, user, group string) string {
 		p("port=53\ndomain-needed\nbogus-priv\nstop-dns-rebind\ncache-size=5000\nexpand-hosts\nlocal=/%s/", r.Config.Domain)
 		for _, u := range r.Config.DNS.Upstreams {
 			p("server=%s", u)
+		}
+		for _, z := range r.Config.DNS.Zones {
+			// Answers with private addresses are the point of such a server.
+			p("server=/%s/%s\nrebind-domain-ok=/%s/", z.Domain, z.Server, z.Domain)
+		}
+		for _, v := range r.Config.DNS.Records {
+			if n, wild := strings.CutPrefix(v.Name, "*."); wild {
+				p("address=/%s/%s", n, v.IP)
+			} else {
+				p("host-record=%s,%s", v.Name, v.IP)
+			}
 		}
 		// Reserved names resolve even before the device asks for its address.
 		for _, v := range r.Config.Reservations {

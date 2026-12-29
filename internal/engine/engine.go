@@ -722,8 +722,17 @@ func Describe(a, b config.Config) []string {
 	diff(a.Networks, b.Networks, func(n config.Network) (string, string) { return n.ID, "network " + n.Name }, add)
 	diff(a.Reservations, b.Reservations, func(r config.Reservation) (string, string) { return r.MAC, "reservation " + r.IP }, add)
 	diff(a.Forwards, b.Forwards, func(f config.Forward) (string, string) {
-		return f.Proto + strconv.Itoa(f.Port), "port forward " + f.Name
+		return f.Proto + strconv.Itoa(f.Port) + f.Source, "port forward " + f.Name
 	}, add)
+	diff(a.Rules, b.Rules, func(r config.Rule) (string, string) { return r.Name, "rule " + r.Name }, add)
+	if n := func(l []config.Rule) (o []string) {
+		for _, r := range l {
+			o = append(o, r.Name)
+		}
+		return o
+	}; len(a.Rules) == len(b.Rules) && !same(n(a.Rules), n(b.Rules)) {
+		add("Change the order of the rules")
+	}
 	diff(a.OpenPorts, b.OpenPorts, func(o config.OpenPort) (string, string) {
 		return o.Proto + strconv.Itoa(o.Port), fmt.Sprintf("open port %s/%d", o.Proto, o.Port)
 	}, add)
