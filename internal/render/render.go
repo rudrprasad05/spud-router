@@ -47,6 +47,7 @@ type Runtime struct {
 	Stopped []string            `json:"stopped"` // internet cards whose data plan is used up
 	Paused  []string            `json:"paused"`  // targets a schedule cuts off now
 	Devices map[string][]string `json:"devices"` // addresses of devices named in limits, schedules and blocks
+	Known   []string            `json:"known"`   // hardware addresses let in while new devices have to wait
 }
 
 type Net struct {
@@ -192,6 +193,9 @@ func NFT(r Resolved) string {
 	p("\t\tiifname @wan oifname @paused_net drop")
 	p("\t\toifname @stopped_wan drop")
 	p("\t\tiifname @stopped_wan drop")
+	if r.Config.AskNew { // before open connections, so taking the permission away works at once
+		p("\t\tiifname @lan ether saddr != @known_mac counter drop")
+	}
 	p("\t\tct state established,related accept")
 	p("\t\tiifname @wan ct state invalid drop")
 	if len(subnets) > 0 {
@@ -199,7 +203,14 @@ func NFT(r Resolved) string {
 		p("\t\tiifname @lan oifname @wan ip saddr != { %s } counter drop", strings.Join(subnets, ", "))
 	}
 	// Port forwards, and container ports the owner published with Docker.
-	p("\t\tiifname @wan ct status dnat accept")
+	if r.Config.CloseContainers { // our own forwards lead to home networks, Docker's to containers
+		p("\t\tiifname @wan oifname @lan ct status dnat accept")
+		for _, o := range r.Config.ContainerPorts {
+			p("\t\tiifname @wan ct status dnat meta l4proto %s ct original proto-dst %d accept", o.Proto, o.Port)
+		}
+	} else {
+		p("\t\tiifname @wan ct status dnat accept")
+	}
 	p("\t\tiifname @wan counter drop")
 	hair := slices.ContainsFunc(r.Config.Forwards, func(f config.Forward) bool { return !f.Off }) && len(subnets) > 0
 	rules(p, r, false)

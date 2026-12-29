@@ -15,12 +15,14 @@ import (
 
 	"github.com/rudrprasad05/spud-router/internal/auth"
 	"github.com/rudrprasad05/spud-router/internal/config"
+	"github.com/rudrprasad05/spud-router/internal/ddns"
 	"github.com/rudrprasad05/spud-router/internal/devices"
 	"github.com/rudrprasad05/spud-router/internal/engine"
 	"github.com/rudrprasad05/spud-router/internal/events"
 	"github.com/rudrprasad05/spud-router/internal/listener"
 	"github.com/rudrprasad05/spud-router/internal/monitor"
 	"github.com/rudrprasad05/spud-router/internal/netstate"
+	"github.com/rudrprasad05/spud-router/internal/notify"
 	"github.com/rudrprasad05/spud-router/internal/usage"
 	"github.com/rudrprasad05/spud-router/internal/wan"
 	"github.com/rudrprasad05/spud-router/internal/webui"
@@ -39,6 +41,8 @@ type Server struct {
 	Hosts   []string // extra names the panel may be opened under
 	WAN     *wan.Manager
 	Usage   *usage.Store
+	Notify  *notify.Sender
+	DDNS    *ddns.Updater
 	Data    string // state directory
 	OnlyTLS bool   // send browsers from HTTP to HTTPS
 	scan    atomic.Bool
@@ -174,6 +178,7 @@ func (s *Server) Handler() http.Handler {
 		reply(w, 202, struct{}{})
 	})
 	s.internet(prv)
+	s.features(prv)
 	prv.HandleFunc("POST /api/dhcp-probe", func(w http.ResponseWriter, r *http.Request) {
 		var b struct{ Interface string }
 		if !body(w, r, &b) {
@@ -228,12 +233,28 @@ func (s *Server) Handler() http.Handler {
 	prv.HandleFunc("POST /api/rollback", act(s.Engine.Rollback))
 
 	pub.Handle("/api/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !s.signedIn(r) {
-			fail(w, 401, "Sign in first.")
+		if s.signedIn(r) {
+			prv.ServeHTTP(w, r)
 			return
 		}
-		prv.ServeHTTP(w, r)
+		switch write, ok := s.Auth.Key(r.Header.Get("Authorization")); {
+		case !ok:
+			fail(w, 401, "Sign in first.")
+		case ownerOnly(r.URL.Path):
+			fail(w, 403, "Only the owner can do this, in the panel.")
+		case !write && r.Method != http.MethodGet:
+			fail(w, 403, "This key may only read.")
+		default:
+			prv.ServeHTTP(w, r)
+		}
 	}))
+	pub.HandleFunc("GET /metrics", func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := s.Auth.Key(r.Header.Get("Authorization")); !ok && !s.signedIn(r) {
+			fail(w, 401, "Metrics need an API key as bearer token.")
+			return
+		}
+		s.metrics(w)
+	})
 	pub.Handle("/", webui.Handler())
 	return s.guard(pub)
 }
@@ -297,7 +318,9 @@ func (s *Server) guard(next http.Handler) http.Handler {
 		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			u, err := url.Parse(r.Header.Get("Origin"))
-			if r.Header.Get("X-Spudrouter") != "1" || err != nil || (r.Header.Get("Origin") != "" && u.Host != r.Host) {
+			// A browser cannot send an API key across sites, so programs need no special header.
+			_, key := s.Auth.Key(r.Header.Get("Authorization"))
+			if !key && r.Header.Get("X-Spudrouter") != "1" || err != nil || (r.Header.Get("Origin") != "" && u.Host != r.Host) {
 				fail(w, http.StatusForbidden, "Cross-site request refused.")
 				return
 			}

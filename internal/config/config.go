@@ -51,12 +51,17 @@ type Config struct {
 	Reservations []Reservation     `json:"reservations"`
 	Forwards     []Forward         `json:"forwards"`
 	OpenPorts    []OpenPort        `json:"openPorts"`
-	Rules        []Rule            `json:"rules"`   // exceptions between networks; the first match decides
-	Blocked      []string          `json:"blocked"` // device ids: a MAC, or "ip:<address>"
-	WANs         []WAN             `json:"wans"`    // internet connections, most wanted first
-	Limits       []Limit           `json:"limits"`
-	Schedules    []Schedule        `json:"schedules"`
-	Timezone     string            `json:"timezone"` // for schedules and data plans; empty is UTC
+	Rules        []Rule            `json:"rules"` // exceptions between networks; the first match decides
+	// CloseContainers keeps ports that Docker publishes away from the internet, except ContainerPorts.
+	CloseContainers bool       `json:"closeContainers"`
+	ContainerPorts  []OpenPort `json:"containerPorts"`
+	// AskNew gives devices no internet until the owner marks them as known.
+	AskNew    bool       `json:"askNew"`
+	Blocked   []string   `json:"blocked"` // device ids: a MAC, or "ip:<address>"
+	WANs      []WAN      `json:"wans"`    // internet connections, most wanted first
+	Limits    []Limit    `json:"limits"`
+	Schedules []Schedule `json:"schedules"`
+	Timezone  string     `json:"timezone"` // for schedules and data plans; empty is UTC
 	// FailbackMinutes is how long a connection must work again before it replaces another one.
 	FailbackMinutes int `json:"failbackMinutes"`
 }
@@ -258,6 +263,7 @@ func Normalize(c Config) Config {
 	c.Forwards = append([]Forward{}, c.Forwards...)
 	c.OpenPorts = append([]OpenPort{}, c.OpenPorts...)
 	c.Rules = append([]Rule{}, c.Rules...)
+	c.ContainerPorts = append([]OpenPort{}, c.ContainerPorts...)
 	c.DNS.Records = append([]Record{}, c.DNS.Records...)
 	for i := range c.DNS.Records {
 		c.DNS.Records[i].Name = strings.ToLower(strings.TrimSpace(c.DNS.Records[i].Name))
@@ -339,6 +345,12 @@ func (s Schedule) ActiveAt(t time.Time) bool {
 
 // Target splits "device:<id>" or "network:<id>".
 func Target(t string) (kind, id string) { kind, id, _ = strings.Cut(t, ":"); return kind, id }
+
+// ValidTarget reports whether t names a device, or a network of this configuration.
+func (c Config) ValidTarget(t string) bool {
+	kind, id := Target(t)
+	return kind == "device" && validDevice(id) || kind == "network" && slices.ContainsFunc(c.Networks, func(n Network) bool { return n.ID == id })
+}
 
 func validDevice(id string) bool {
 	if ip, ok := strings.CutPrefix(id, "ip:"); ok {
@@ -543,6 +555,14 @@ func (c Config) Validate() error {
 		if _, err := IPv4(z.Server); err != nil {
 			bad("DNS server for %s: %v", z.Domain, err)
 		}
+	}
+	names = map[string]bool{}
+	for _, o := range c.ContainerPorts {
+		k := fmt.Sprintf("%s/%d", o.Proto, o.Port)
+		if !validProto(o.Proto) || !validPort(o.Port) || names[k] {
+			bad("container port %s is not valid or listed twice", k)
+		}
+		names[k] = true
 	}
 	names = map[string]bool{}
 	for _, r := range c.Rules {

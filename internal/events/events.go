@@ -22,6 +22,8 @@ type Log struct {
 	mu   sync.Mutex
 	path string
 	list []Event
+	// Tell hears of every new event. It must not wait or write to the log.
+	Tell func(Event)
 }
 
 func Open(dir string) *Log {
@@ -35,7 +37,11 @@ func Open(dir string) *Log {
 func (l *Log) Add(level, kind, text string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.list = append(l.list, Event{time.Now().Unix(), level, kind, text})
+	e := Event{time.Now().Unix(), level, kind, text}
+	l.list = append(l.list, e)
+	if l.Tell != nil {
+		l.Tell(e)
+	}
 	if n := len(l.list) - keep; n > 0 {
 		l.list = append([]Event{}, l.list[n:]...)
 	}

@@ -48,7 +48,8 @@ type Auth struct {
 	token    string
 	sessions map[[32]byte]session
 	tries    map[string]*tries // by address
-	hashing  sync.Mutex        // one password check at a time
+	keys     []Key
+	hashing  sync.Mutex // one password check at a time
 }
 
 func random() string {
@@ -59,6 +60,7 @@ func random() string {
 
 func Open(dir string) (*Auth, error) {
 	a := &Auth{dir: dir, sessions: map[[32]byte]session{}, tries: map[string]*tries{}}
+	a.loadKeys()
 	b, err := os.ReadFile(filepath.Join(dir, "auth.json"))
 	if err == nil {
 		r := &record{}

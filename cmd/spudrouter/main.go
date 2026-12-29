@@ -19,12 +19,14 @@ import (
 	"github.com/rudrprasad05/spud-router/internal/api"
 	"github.com/rudrprasad05/spud-router/internal/auth"
 	"github.com/rudrprasad05/spud-router/internal/config"
+	"github.com/rudrprasad05/spud-router/internal/ddns"
 	"github.com/rudrprasad05/spud-router/internal/devices"
 	"github.com/rudrprasad05/spud-router/internal/engine"
 	"github.com/rudrprasad05/spud-router/internal/events"
 	"github.com/rudrprasad05/spud-router/internal/listener"
 	"github.com/rudrprasad05/spud-router/internal/monitor"
 	"github.com/rudrprasad05/spud-router/internal/netstate"
+	"github.com/rudrprasad05/spud-router/internal/notify"
 	"github.com/rudrprasad05/spud-router/internal/usage"
 	"github.com/rudrprasad05/spud-router/internal/wan"
 	"golang.org/x/sys/unix"
@@ -145,13 +147,26 @@ func serve(listen, data string) error {
 	mon := monitor.New(tick)
 	links := wan.New(data)
 	links.Settings, links.Engine, links.Monitor, links.Usage, links.Log, links.Devices = checks(), eng, mon, use, ev, reg.Addresses
-	eng.Addresses = reg.Addresses
+	links.Known = reg.Known
+	eng.Addresses, eng.Known = reg.Addresses, reg.Known
+	eng.Waiting = func() (n int) {
+		for _, d := range reg.List() {
+			if !d.Known && d.Via == "" && d.Online {
+				n++
+			}
+		}
+		return n
+	}
+	tell, names := notify.Open(data), ddns.Open(data, ev)
+	ev.Tell, links.Switched = tell.Add, names.Kick
 	eng.Start()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	go watch(ctx, eng, reg, mon, use, links, ev)
 	go links.Run(ctx)
+	go tell.Run(ctx)
+	go names.Run(ctx)
 	go every(ctx, time.Minute, func() { reg.ResolveNames(ctx) })
 
 	hosts := []string{}
@@ -160,7 +175,7 @@ func serve(listen, data string) error {
 			hosts = append(hosts, h)
 		}
 	}
-	s := &api.Server{Version: version, Started: time.Now(), Engine: eng, Devices: reg, Monitor: mon, Auth: a, Log: ev, Hosts: hosts, WAN: links, Usage: use, Data: data, OnlyTLS: env("SPUDROUTER_HTTPS", "") == "require"}
+	s := &api.Server{Version: version, Started: time.Now(), Engine: eng, Devices: reg, Monitor: mon, Auth: a, Log: ev, Hosts: hosts, WAN: links, Usage: use, Notify: tell, DDNS: names, Data: data, OnlyTLS: env("SPUDROUTER_HTTPS", "") == "require"}
 	srv := &http.Server{Addr: listen, Handler: s.Handler(), ConnContext: listener.Context, ErrorLog: log.New(io.Discard, "", 0), ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout: 15 * time.Second, IdleTimeout: time.Minute, MaxHeaderBytes: 16 << 10}
 	if c := a.SetupCode(); c != "" {

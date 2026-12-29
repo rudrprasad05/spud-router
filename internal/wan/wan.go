@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -100,10 +101,13 @@ type Manager struct {
 	Usage    *usage.Store
 	Log      *events.Log
 	Devices  func(id string) []string
+	Known    func() []string
+	Switched func() // called after the internet moved to another line
 
 	mu      sync.Mutex
 	path    string
 	pinned  string
+	pauses  map[string]int64 // target: until when, or 0 until the owner resumes it
 	links   map[string]*link
 	status  []Status
 	testing sync.Mutex
@@ -111,12 +115,61 @@ type Manager struct {
 }
 
 func New(dir string) *Manager {
-	m := &Manager{path: filepath.Join(dir, "wan.json"), links: map[string]*link{}, status: []Status{}, kick: make(chan struct{}, 1)}
-	var s struct{ Pinned string }
+	m := &Manager{path: filepath.Join(dir, "wan.json"), pauses: map[string]int64{}, links: map[string]*link{}, status: []Status{}, kick: make(chan struct{}, 1)}
+	var s saved
 	if b, err := os.ReadFile(m.path); err == nil && json.Unmarshal(b, &s) == nil {
 		m.pinned = s.Pinned
+		if s.Pauses != nil {
+			m.pauses = s.Pauses
+		}
 	}
 	return m
+}
+
+type saved struct {
+	Pinned string           `json:"pinned"`
+	Pauses map[string]int64 `json:"pauses"`
+}
+
+// Pause cuts a device or network off from the internet right now: until a time, or with zero
+// until it is resumed. A schedule that applies keeps its own effect.
+func (m *Manager) Pause(target string, until int64, on bool) error {
+	m.mu.Lock()
+	old, had := m.pauses[target]
+	if on {
+		m.pauses[target] = until
+	} else {
+		delete(m.pauses, target)
+	}
+	if err := events.WriteJSON(m.path, saved{m.pinned, m.pauses}); err != nil {
+		if delete(m.pauses, target); had {
+			m.pauses[target] = old
+		}
+		m.mu.Unlock()
+		return err
+	}
+	m.mu.Unlock()
+	m.refresh()
+	return nil
+}
+
+// refresh applies pauses and accepted devices at once instead of at the next round.
+func (m *Manager) refresh() {
+	c := m.Engine.Active()
+	if ifs, err := netstate.List(c); err == nil {
+		m.decide(c, cards(c, ifs), ifs)
+	}
+	m.Kick()
+}
+
+// Refresh is called after the owner accepted or refused a device.
+func (m *Manager) Refresh() { m.refresh() }
+
+// Pauses returns what the owner paused by hand, and everything that is cut off now.
+func (m *Manager) Pauses() (map[string]int64, []string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return maps.Clone(m.pauses), append([]string{}, m.Engine.Live().Paused...)
 }
 
 func (m *Manager) Run(ctx context.Context) {
@@ -380,6 +433,9 @@ func (m *Manager) decide(c config.Config, list []card, ifs []netstate.Interface)
 		rt.Active = Choose(health, pinned, current)
 		if rt.Active != current && rt.Active != "" {
 			m.announce(status, current, rt.Active)
+			if m.Switched != nil {
+				m.Switched()
+			}
 		}
 		current = cmp.Or(rt.Active, current)
 	}
@@ -392,6 +448,16 @@ func (m *Manager) decide(c config.Config, list []card, ifs []netstate.Interface)
 		if s.ActiveAt(now.In(loc)) {
 			rt.Paused = append(rt.Paused, s.Targets...)
 		}
+	}
+	for t, until := range m.pauses {
+		if until != 0 && now.Unix() >= until {
+			delete(m.pauses, t) // the file follows at the next change; the time in it has passed
+			continue
+		}
+		rt.Paused = append(rt.Paused, t)
+	}
+	if c.AskNew && m.Known != nil {
+		rt.Known = m.Known()
 	}
 	slices.Sort(rt.Paused)
 	rt.Paused = slices.Compact(rt.Paused)
@@ -409,6 +475,9 @@ func (m *Manager) decide(c config.Config, list []card, ifs []netstate.Interface)
 		for _, t := range s.Targets {
 			want(t)
 		}
+	}
+	for t := range m.pauses {
+		want(t)
 	}
 	m.changes(old, rt, status)
 	if err := m.Engine.SetLive(rt); err != nil {
@@ -454,7 +523,7 @@ func (m *Manager) changes(old, now render.Runtime, l []Status) {
 		}
 	}
 	if !slices.Equal(old.Paused, now.Paused) {
-		m.Log.Add("info", "schedule", fmt.Sprintf("Internet is paused by schedule for %d devices or networks.", len(now.Paused)))
+		m.Log.Add("info", "schedule", fmt.Sprintf("Internet is paused for %d devices or networks.", len(now.Paused)))
 	}
 }
 

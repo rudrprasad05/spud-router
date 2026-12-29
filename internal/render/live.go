@@ -90,8 +90,15 @@ func liveSets(r Resolved) []liveSet {
 	}
 	return []liveSet{
 		{"paused_mac", "ether_addr", macs}, {"paused_ip", "ipv4_addr", ips}, {"paused_net", "ifname", links},
-		{"stopped_wan", "ifname", stopped}, {"wan_ip", "ipv4_addr", own}, {"device_class", "ipv4_addr : classid", classes},
+		{"stopped_wan", "ifname", stopped}, {"wan_ip", "ipv4_addr", own}, {"known_mac", "ether_addr", known(r)}, {"device_class", "ipv4_addr : classid", classes},
 	}
+}
+
+func known(r Resolved) []string {
+	if !r.Config.AskNew {
+		return nil
+	}
+	return r.Live.Known
 }
 
 func btoi(b bool) int {

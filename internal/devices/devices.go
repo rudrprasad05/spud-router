@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -468,6 +469,32 @@ func (r *Registry) Addresses(id string) []string {
 		sort.Strings(out)
 	}
 	return out
+}
+
+// Known returns the hardware addresses the owner has accepted.
+func (r *Registry) Known() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := []string{}
+	for _, d := range r.m {
+		if d.Known && d.Via == "" && d.MAC != "" {
+			out = append(out, d.MAC)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// Accept marks devices as known, or all of them without ids.
+func (r *Registry) Accept(ids []string, known bool) error {
+	r.mu.Lock()
+	for _, d := range r.m {
+		if len(ids) == 0 || slices.Contains(ids, d.ID) {
+			d.Known = known
+		}
+	}
+	r.mu.Unlock()
+	return r.Save()
 }
 
 // Names returns the names the owner gave.

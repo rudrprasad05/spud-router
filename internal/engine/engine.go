@@ -76,6 +76,9 @@ type Engine struct {
 	keepAddrs bool
 	// Addresses looks up a device's current addresses.
 	Addresses func(id string) []string
+	// Known lists the hardware addresses of accepted devices, and Waiting counts the others.
+	Known   func() []string
+	Waiting func() int
 	// Confirm window; tests shorten it.
 	Window time.Duration
 }
@@ -286,6 +289,9 @@ func (e *Engine) resolve(c config.Config) (render.Resolved, []netstate.Interface
 	if r.Live.Devices == nil {
 		r.Live.Devices = map[string][]string{}
 	}
+	if c.AskNew && e.Known != nil {
+		r.Live.Known = e.Known()
+	}
 	for _, l := range c.Limits { // a new limit must work, and be checked, right away
 		if kind, id := config.Target(l.Target); kind == "device" && r.Live.Devices[id] == nil && e.Addresses != nil {
 			r.Live.Devices[id] = e.Addresses(id)
@@ -413,6 +419,11 @@ func (e *Engine) plan(ctx context.Context, c config.Config, found map[string][]s
 	if c.Mode == config.ModeObserve {
 		return p
 	}
+	if c.AskNew && !old.AskNew && e.Waiting != nil {
+		if n := e.Waiting(); n > 0 {
+			warn("%d devices are not marked as known and lose the internet. Accept them on the Devices page first if they are yours.", n)
+		}
+	}
 	p.NFT = render.NFT(r)
 	if render.NeedsDnsmasq(r) {
 		user, group := dnsUser()
@@ -448,7 +459,7 @@ func (e *Engine) plan(ctx context.Context, c config.Config, found map[string][]s
 	if len(r.WAN) == 0 {
 		warn("No connected card has the Internet role, so nothing gets internet through this router.")
 	} else if old.Mode == config.ModeObserve {
-		warn("The internet side loses access to every service on this router, except the ports you open under Firewall. Ports published by Docker stay reachable.")
+		warn("The internet side loses access to every service on this router, except the ports you open under Firewall.%s", map[bool]string{false: " Ports published by Docker stay reachable."}[c.CloseContainers])
 	}
 	links := map[string]bool{}
 	for _, n := range r.Nets {
@@ -724,6 +735,23 @@ func Describe(a, b config.Config) []string {
 	diff(a.Forwards, b.Forwards, func(f config.Forward) (string, string) {
 		return f.Proto + strconv.Itoa(f.Port) + f.Source, "port forward " + f.Name
 	}, add)
+	if a.CloseContainers != b.CloseContainers {
+		if b.CloseContainers {
+			add("Close the ports of containers to the internet")
+		} else {
+			add("Let the internet reach every port that Docker publishes")
+		}
+	}
+	diff(a.ContainerPorts, b.ContainerPorts, func(o config.OpenPort) (string, string) {
+		return o.Proto + strconv.Itoa(o.Port), fmt.Sprintf("open container port %s/%d", o.Proto, o.Port)
+	}, add)
+	if a.AskNew != b.AskNew {
+		if b.AskNew {
+			add("New devices wait for your approval before they get internet")
+		} else {
+			add("New devices get internet at once")
+		}
+	}
 	diff(a.Rules, b.Rules, func(r config.Rule) (string, string) { return r.Name, "rule " + r.Name }, add)
 	if n := func(l []config.Rule) (o []string) {
 		for _, r := range l {
