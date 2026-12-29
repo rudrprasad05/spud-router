@@ -1,10 +1,8 @@
-name: CI
+name: Checks
 
-# release.yml calls the same checks for every version tag.
+# Runs only as the first part of release.yml, for a version tag. Pushes to main start nothing:
+# run "make check test test-net" before pushing.
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_call:
 
 permissions:

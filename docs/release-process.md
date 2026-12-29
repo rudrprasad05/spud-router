@@ -5,14 +5,18 @@
 1. Create the GitHub repository `spud-router`. If you choose another name, change it in `deploy/spudrouter-update` and `README.md`.
 2. Run `scripts/release/keygen.sh /safe/path/spudrouter-release.key` and commit `deploy/release.pub`.
 3. In the repository settings, create the environment `release`, limit it to tags `v*`, and add the private key as the secret `RELEASE_SIGNING_KEY`.
-4. Add a tag rule so only you can create `v*` tags. Anyone who can push a tag can ship code to your router.
+4. Add rules so only you can push to `main` and create tags. Anyone who can push a tag can ship code to your router.
 5. After the first release, make the package `spud-router` public under Packages. Routers download it without signing in.
 
 ## Every release
 
 ```bash
-git tag v0.1.0 && git push origin v0.1.0
+make check test test-net        # GitHub does not check pushes to main
+git push origin main
+git tag v0.2.0 && git push origin v0.2.0
 ```
+
+Only a tag of the form `v0.0.0` starts GitHub Actions. If a check fails, nothing is published.
 
 The workflow runs all checks, builds the image for amd64 and arm64, signs a manifest that names the
 image by its digest, and publishes the release.

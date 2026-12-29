@@ -29,7 +29,7 @@ about() { [ "$2" -ge $(($3 * 60 / 100)) ] && [ "$2" -le $(($3 * 130 / 100)) ] &&
 free_() { [ "$2" -gt 20000 ] && ok "$1" || die "$1 ($2 kbit/s)"; }
 
 L() { change "$(cfg managed "$two; $1")"; sleep 4; }
-seen() { change "$(cfg managed "$two")"; runs "online" isp 10; who guest >/dev/null; sleep 8; api GET devices | grep -q '192.168.50.42' || die "device seen"; }
+seen() { change "$(cfg managed "$two")"; runs "online" isp 10; who guest >/dev/null; sleep 8; api GET devices | grep >/dev/null '192.168.50.42' || die "device seen"; }
 
 two="c['interfaces']['$wan1']='wan'; c['wans']=[dict(mac='$wan',name='Fibre'),dict(mac='$wan1',name='Mobile')]"
 before=$(ip -4 rule; ip -4 route show table all | sort; tc qdisc show; ip -br link | awk '{print $1}')
@@ -41,9 +41,9 @@ main=$(ip -4 route)
 change "$(cfg managed "$two")"
 runs "priority order beats the host's own metric" isp 10
 [ "$main" = "$(ip -4 route | grep -v 192.168.)" ] && ok "the host's own routes are not edited" || die "the host's own routes are not edited"
-wan_ "l['wan0']['active'] and not l['wan1']['active'] and l['wan1']['internet']" | grep -q True && ok "panel shows the connection in use" || die "panel shows the connection in use"
+wan_ "l['wan0']['active'] and not l['wan1']['active'] and l['wan1']['internet']" | grep >/dev/null True && ok "panel shows the connection in use" || die "panel shows the connection in use"
 
-api POST wan/select "{\"mac\":\"$wan1\"}" | grep -q '"pinned":true' && ok "switch by hand" || die "switch by hand"
+api POST wan/select "{\"mac\":\"$wan1\"}" | grep >/dev/null '"pinned":true' && ok "switch by hand" || die "switch by hand"
 runs "traffic follows at once" isp2 1
 [ "$(curl -sm3 http://198.51.100.7/who)" = isp2 ] && ok "the router itself follows" || die "the router itself follows"
 kill $pid; wait $pid 2>/dev/null || true
@@ -53,7 +53,7 @@ runs "and after its restart" isp2 1
 
 in_ isp2 ip addr del 198.51.100.7/32 dev lo; t=$SECONDS
 runs "fails over when the internet behind a live cable dies" isp 25; echo "     after $((SECONDS - t)) s"
-api POST wan/select "{\"mac\":\"$wan1\"}" | grep -q "does not reach the internet" && ok "refuses to switch to a dead connection" || die "refuses to switch to a dead connection"
+api POST wan/select "{\"mac\":\"$wan1\"}" | grep >/dev/null "does not reach the internet" && ok "refuses to switch to a dead connection" || die "refuses to switch to a dead connection"
 in_ isp2 ip addr add 198.51.100.7/32 dev lo
 runs "returns to the chosen one" isp2 60
 api POST wan/select '{"mac":""}' >/dev/null; runs "automatic again" isp 2
@@ -118,18 +118,18 @@ about "strictest wins: network" "$(kbit down)" 3000
 L "c['limits']=[dict(target='device:$hmac',down=9000,up=9000)]; c['wans'][0].update(down=5000,up=2500)"
 about "strictest wins: connection download" "$(kbit down)" 5000
 about "strictest wins: connection upload" "$(kbit up)" 2500
-tc qdisc show dev lan0 | grep -q 'htb 5d0:' || die "queue is ours"
+tc qdisc show dev lan0 | grep >/dev/null 'htb 5d0:' || die "queue is ours"
 tc qdisc del dev lan0 root; tc qdisc del dev wan0 ingress
-for _ in $(seq 44); do tc qdisc show dev lan0 | grep -q 'htb 5d0:' && tc qdisc show dev wan0 | grep -q ingress && break; sleep .5; done
-tc qdisc show dev lan0 | grep -q 'htb 5d0:' && tc qdisc show dev wan0 | grep -q ingress && ok "removed limits are repaired" || die "removed limits are repaired"
+for _ in $(seq 44); do tc qdisc show dev lan0 | grep >/dev/null 'htb 5d0:' && tc qdisc show dev wan0 | grep >/dev/null ingress && break; sleep .5; done
+tc qdisc show dev lan0 | grep >/dev/null 'htb 5d0:' && tc qdisc show dev wan0 | grep >/dev/null ingress && ok "removed limits are repaired" || die "removed limits are repaired"
 
 L "c['wans'][0].update(down=5000)"
 else
 seen
 L "c['limits']=[]"
 tc qdisc add dev lan0 root handle 1: htb default 1
-r=$(api POST plan "$(cfg managed "$two; c['limits']=[dict(target='device:$hmac',down=4000,up=0)]")"); echo "$r" | grep -q "Another program already limits speeds on lan0" && ok "refuses to replace another program's limits" || die "refuses to replace another program's limits"
-tc qdisc show dev lan0 | grep -q 'htb 1:' && ok "and leaves them in place" || die "and leaves them in place"
+r=$(api POST plan "$(cfg managed "$two; c['limits']=[dict(target='device:$hmac',down=4000,up=0)]")"); echo "$r" | grep >/dev/null "Another program already limits speeds on lan0" && ok "refuses to replace another program's limits" || die "refuses to replace another program's limits"
+tc qdisc show dev lan0 | grep >/dev/null 'htb 1:' && ok "and leaves them in place" || die "and leaves them in place"
 tc qdisc del dev lan0 root
 
 t() { date -u -d "$1 min" +%H:%M; }
@@ -150,7 +150,7 @@ r=json.load(sys.stdin); d=r['devices']['$hmac']; day=r['days'][0]['cards']
 assert 3e6<d['$wan']['down']<4e6 and 2e6<d['$wan1']['down']<3e6,d
 assert day['$wan']['down']>=d['$wan']['down'],(day,d)" && ok "usage is kept per device and connection" || die "usage is kept per device and connection: $(api GET usage?days=1)"
 api GET backup >"$bin/backup.json"; grep -q "$(cat "$bin/data/auth.json" | python3 -c 'import json,sys;print([v for v in json.load(sys.stdin).values() if isinstance(v,str) and len(v)>15][0])')" "$bin/backup.json" && die "backup holds no password" || ok "backup holds no password"
-api POST restore "$(cat "$bin/backup.json")" | grep -q '"schedules":\[{"name":"Night"' && ok "backup can be restored" || die "backup can be restored"
+api POST restore "$(cat "$bin/backup.json")" | grep >/dev/null '"schedules":\[{"name":"Night"' && ok "backup can be restored" || die "backup can be restored"
 fi
 
 if [ "$scenario" = limits ]; then # the way out without the panel
@@ -158,13 +158,13 @@ if [ "$scenario" = limits ]; then # the way out without the panel
   kill $pid; wait $pid 2>/dev/null || true
   yes_ "release gives everything back" "$bin/spudrouter" release
   start; api POST login '{"password":"correct horse"}' >/dev/null
-  api GET config | grep -q '"mode":"observe"' && ok "and stays in observe mode after a restart" || die "and stays in observe mode after a restart"
+  api GET config | grep >/dev/null '"mode":"observe"' && ok "and stays in observe mode after a restart" || die "and stays in observe mode after a restart"
 else change "$(cfg observe "$two")"; fi
 after=$(ip -4 rule; ip -4 route show table all | sort; tc qdisc show; ip -br link | awk '{print $1}')
 if [ "$scenario" != wan ]; then
   [ "$before" = "$after" ] && ok "observe mode leaves no route, rule, queue or link behind" || { diff <(echo "$before") <(echo "$after") || true; die "observe mode leaves nothing behind"; }
 else
-  ip -4 rule | grep -qE '84[89]|suppress' && die "observe mode removes the routing rules" || ok "observe mode removes the routing rules"
+  ip -4 rule | grep >/dev/null -E '84[89]|suppress' && die "observe mode removes the routing rules" || ok "observe mode removes the routing rules"
   [ "$(curl -sm3 http://198.51.100.7/who)" = isp2 ] && ok "the host's own order is back" || die "the host's own order is back"
 fi
 echo "$scenario: $pass checks passed"; kill $pid; pkill -f fake-internet.py || true

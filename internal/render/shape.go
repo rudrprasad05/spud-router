@@ -99,13 +99,14 @@ func queue(dev string, root int, r Resolved, dir func(down, up int) int, nets []
 		if ceil == 0 {
 			ceil = unlimited
 		}
-		burst := max(3200, min(ceil, 1_000_000)*125/100) // 10 ms worth
+		// 10 ms worth, each for its own speed: tc cannot store more than 274 s worth.
+		burst := func(kbit int) int { return max(3200, min(kbit, 1_000_000)*125/100) }
 		at := fmt.Sprintf("parent %x:", Handle)
 		if parent != 0 {
 			at += fmt.Sprintf("%x", parent)
 		}
 		fmt.Fprintf(&b, "class add dev %s %s classid %x:%x htb rate %dkbit ceil %dkbit burst %d cburst %d quantum 1514\n",
-			dev, at, Handle, minor, min(rate, ceil), ceil, burst, burst)
+			dev, at, Handle, minor, min(rate, ceil), ceil, burst(min(rate, ceil)), burst(ceil))
 	}
 	fmt.Fprintf(&b, "qdisc add dev %s root handle %x: htb default %x\n", dev, Handle, minorDefault)
 	if root == 0 {

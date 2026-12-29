@@ -137,7 +137,7 @@ r=$(api POST apply "$(cfg managed)"); grep -q pendingDeadline <<<"$r" && ok "app
 sleep 7
 no_ "unconfirmed change is undone: table" nft list table inet spudrouter
 no_ "unconfirmed change is undone: VLAN" ip link show lan0.20
-ip addr show lan0 | grep -q 192.168.50.1 && die "unconfirmed change is undone: address" || ok "unconfirmed change is undone: address"
+ip addr show lan0 | grep >/dev/null 192.168.50.1 && die "unconfirmed change is undone: address" || ok "unconfirmed change is undone: address"
 
 api POST apply "$(cfg managed)" >/dev/null
 kill -9 $pid; pkill -9 dnsmasq || true; sleep .3; start
@@ -186,13 +186,13 @@ yes_ "dead DHCP server is restarted" pgrep dnsmasq
 kill $pid; wait $pid 2>/dev/null || true
 yes_ "internet keeps working while the router program is stopped" in_ home $P 198.51.100.7
 start; api POST login '{"password":"correct horse"}' >/dev/null
-api GET config | grep -q '"mode":"managed"' && ok "configuration survives a restart" || die "configuration survives a restart"
+api GET config | grep >/dev/null '"mode":"managed"' && ok "configuration survives a restart" || die "configuration survives a restart"
 
 change "$(cfg observe)"
 no_ "observe mode removes the table" nft list table inet spudrouter
 no_ "observe mode removes the VLAN" ip link show lan0.20
-ip addr show lan0 | grep -q 192.168.50.1 && die "observe mode removes the address" || ok "observe mode removes the address"
-nft list chain ip filter DOCKER-USER | grep -q spudrouter && die "observe mode cleans Docker's chain" || ok "observe mode cleans Docker's chain"
-ip addr show wan0 | grep -q 203.0.113.2 && ok "host's own addresses are untouched" || die "host's own addresses are untouched"
+ip addr show lan0 | grep >/dev/null 192.168.50.1 && die "observe mode removes the address" || ok "observe mode removes the address"
+nft list chain ip filter DOCKER-USER | grep >/dev/null spudrouter && die "observe mode cleans Docker's chain" || ok "observe mode cleans Docker's chain"
+ip addr show wan0 | grep >/dev/null 203.0.113.2 && ok "host's own addresses are untouched" || die "host's own addresses are untouched"
 echo "routing: $pass checks passed"
 kill $pid
