@@ -12,8 +12,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/spud/router/internal/netstate"
-	"github.com/spud/router/internal/render"
+	"github.com/rudrprasad05/spud-router/internal/netstate"
+	"github.com/rudrprasad05/spud-router/internal/render"
 	"golang.org/x/sys/unix"
 )
 

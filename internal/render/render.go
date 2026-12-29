@@ -7,11 +7,12 @@ import (
 	"net"
 	"net/netip"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 
-	"github.com/spud/router/internal/config"
+	"github.com/rudrprasad05/spud-router/internal/config"
 )
 
 // Table is the only nftables table this program owns.
@@ -23,7 +24,11 @@ type Resolved struct {
 	WAN    []string // connected internet cards, sorted by name
 	Links  []Link   // the same cards with their settings, in priority order
 	Nets   []Net
-	Live   Runtime
+	// Trusted are the host's own container networks and tunnels. Any other interface without a
+	// role is treated like the internet, so a card nobody configured is never let in.
+	Trusted []string
+	Tunnels []string // the tunnels among them
+	Live    Runtime
 }
 
 // Link is a connected internet card.
@@ -57,7 +62,24 @@ func LinkName(parent string, vlan int) string {
 	if n := fmt.Sprintf("%s.%d", parent, vlan); len(n) <= 15 {
 		return n
 	}
-	return fmt.Sprintf("spud%d", vlan)
+	return fmt.Sprintf("%s.%d", parent[len(parent)-9:], vlan) // the end differs between USB cards
+}
+
+// trustedNames covers container networks and tunnels that appear after the rules were written.
+var trustedNames = []string{"docker*", "br-*", "podman*", "cni*", "virbr*", "lxcbr*", "lxdbr*", "incusbr*", "tailscale*", "zt*"}
+
+// private are the ranges behind an internet card that belong to somebody's network, not to the internet.
+const private = "10.0.0.0/8, 100.64.0.0/10, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16"
+
+// trusted returns interface patterns that may talk to the router and the home networks.
+func (r Resolved) trusted() string {
+	l := append([]string{}, trustedNames...)
+	for _, n := range r.Trusted {
+		if !slices.ContainsFunc(trustedNames, func(p string) bool { return strings.HasPrefix(n, strings.TrimSuffix(p, "*")) }) {
+			l = append(l, n)
+		}
+	}
+	return quoted(l)
 }
 
 func quoted(names []string) string {
@@ -119,8 +141,10 @@ func NFT(r Resolved) string {
 		}
 	}
 	for _, s := range []string{"up", "down"} {
-		p("\tset %s {\n\t\ttype ifname . ipv4_addr\n\t\tsize 16384\n\t\tflags dynamic\n\t}", s)
+		p("\tset %s {\n\t\ttype ifname . ipv4_addr\n\t\tsize 16384\n\t\tflags dynamic,timeout\n\t\ttimeout 2h\n\t}", s)
 	}
+
+	p("\tmap device_seen {\n\t\ttype ipv4_addr : classid\n\t\tsize 4096\n\t\tflags dynamic,timeout\n\t\ttimeout 1h\n\t}")
 
 	marks(&b, r)
 
@@ -128,13 +152,16 @@ func NFT(r Resolved) string {
 	p("\t\tiifname @lan ether saddr @blocked_mac drop")
 	p("\t\tiifname @lan ip saddr @blocked_ip drop")
 	p("\t\tct state established,related accept")
+	p("\t\tiifname \"lo\" accept")
 	p("\t\tiifname @wan jump from_wan")
 	for _, n := range r.Nets {
 		if n.Access != config.AccessFull {
 			p("\t\tiifname %q jump to_router", n.Link)
 		}
 	}
-	p("\t}")
+	p("\t\tiifname @lan accept")
+	p("\t\tiifname { %s } accept", r.trusted())
+	p("\t\tjump from_wan\n\t}") // unknown cards
 
 	p("\tchain from_wan {")
 	p("\t\tct state invalid drop")
@@ -166,28 +193,45 @@ func NFT(r Resolved) string {
 	p("\t\tiifname @stopped_wan drop")
 	p("\t\tct state established,related accept")
 	p("\t\tiifname @wan ct state invalid drop")
+	if len(subnets) > 0 {
+		// A made-up source address would leave without address translation.
+		p("\t\tiifname @lan oifname @wan ip saddr != { %s } counter drop", strings.Join(subnets, ", "))
+	}
 	// Port forwards, and container ports the owner published with Docker.
 	p("\t\tiifname @wan ct status dnat accept")
-	p("\t\tiifname @wan oifname @lan counter drop")
+	p("\t\tiifname @wan counter drop")
 	hair := len(r.Config.Forwards) > 0 && len(subnets) > 0
 	for _, n := range r.Nets {
+		if n.Access != config.AccessFull {
+			// The DNS server these devices were given may be a container on this router, or
+			// another device at home.
+			p("\t\tiifname %q ct status dnat ct original ip daddr %s ct original proto-dst 53 accept", n.Link, n.Prefix().Addr())
+			for _, d := range n.DHCP.DNS {
+				p("\t\tiifname %q ip daddr %s meta l4proto { tcp, udp } th dport 53 accept", n.Link, d)
+			}
+		}
 		switch n.Access {
 		case config.AccessInternet:
 			if hair { // a forwarded port is public, so guests may use it too
 				p("\t\tiifname %q ct status dnat ct original ip daddr @wan_ip accept", n.Link)
 			}
+			p("\t\tiifname %q oifname @wan ip daddr { %s } counter drop", n.Link, private)
 			p("\t\tiifname %q oifname @wan accept", n.Link)
 			p("\t\tiifname %q counter drop", n.Link)
 		case config.AccessIsolated:
 			p("\t\tiifname %q counter drop", n.Link)
 		}
 	}
-	p("\t}")
+	p("\t\tiifname @lan accept")
+	p("\t\tiifname { %s } accept", r.trusted())
+	p("\t\tcounter drop\n\t}") // unknown cards
 
 	// Runs after every filter, so only traffic that really passed is counted.
 	p("\tchain account {\n\t\ttype filter hook forward priority filter + 10; policy accept;")
 	p("\t\tiifname @lan oifname @wan update @up { oifname . ip saddr counter }")
 	p("\t\tiifname @wan oifname @lan update @down { iifname . ip daddr counter }")
+	// Lines such as PPPoE carry smaller packets than the home network.
+	p("\t\toifname @wan tcp flags syn tcp option maxseg size set rt mtu")
 	classify(p, r)
 	p("\t}")
 
@@ -211,6 +255,28 @@ func NFT(r Resolved) string {
 	return b.String()
 }
 
+// Rules renders the parts of the ruleset that only change with the configuration or the cards.
+// The engine compares it to notice that a card or tunnel came or went.
+func Rules(r Resolved) string {
+	r.Live = Runtime{}
+	r.Links = slices.Clone(r.Links)
+	for i := range r.Links {
+		r.Links[i].Address = ""
+	}
+	return NFT(r)
+}
+
+// Dynamic names the sets that the kernel fills by itself.
+var Dynamic = []string{"up", "down", "device_seen"}
+
+// LiveNames lists the sets that change while the configuration stays the same.
+func LiveNames(r Resolved) (out []string) {
+	for _, l := range liveSets(r) {
+		out = append(out, l.name)
+	}
+	return out
+}
+
 // NeedsDnsmasq reports whether any built-in service is wanted.
 func NeedsDnsmasq(r Resolved) bool {
 	if len(r.Nets) == 0 {
@@ -231,11 +297,12 @@ func ServesDHCP(r Resolved) bool {
 	return false
 }
 
-func Dnsmasq(r Resolved, dir string) string {
+func Dnsmasq(r Resolved, dir, user, group string) string {
 	var b strings.Builder
 	p := func(f string, a ...any) { fmt.Fprintf(&b, f+"\n", a...) }
 	p("# Written by spudrouter. Changes made here are overwritten.")
-	p("keep-in-foreground\nlog-facility=-\nuser=root\ngroup=root\nno-resolv\nno-hosts\nno-poll\nbind-dynamic\nexcept-interface=lo")
+	p("keep-in-foreground\nlog-facility=-\nno-resolv\nno-hosts\nno-poll\nbind-dynamic\nexcept-interface=lo")
+	p("user=%s\ngroup=%s", user, group)
 	p("pid-file=%s", filepath.Join(dir, "dnsmasq.pid"))
 	for _, n := range r.Nets {
 		p("interface=%s", n.Link)
@@ -258,6 +325,13 @@ func Dnsmasq(r Resolved, dir string) string {
 		p("port=0")
 	}
 	p("domain=%s", r.Config.Domain)
+	// Browsers ask "wpad" for a proxy, so a device must not get that name by asking for it.
+	p("dhcp-name-match=set:refused,wpad\ndhcp-name-match=set:refused,isatap\ndhcp-ignore-names=tag:refused")
+	for _, n := range r.Nets {
+		if n.Access != config.AccessFull { // guests cannot take names that home devices look up
+			p("dhcp-ignore-names=tag:%s", n.ID)
+		}
+	}
 	if !ServesDHCP(r) {
 		return b.String()
 	}

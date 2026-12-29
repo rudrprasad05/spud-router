@@ -66,6 +66,7 @@ func web(ctx context.Context, ifname string, pages []string) error {
 	c := client(ifname)
 	defer c.CloseIdleConnections()
 	var last error
+	portal := false
 	for _, p := range pages {
 		cx, cancel := context.WithTimeout(ctx, 3*time.Second)
 		req, err := http.NewRequestWithContext(cx, http.MethodGet, p, nil)
@@ -80,7 +81,8 @@ func web(ctx context.Context, ifname string, pages []string) error {
 			if r.StatusCode == http.StatusNoContent {
 				return nil
 			}
-			return errPortal
+			portal = true // one page may be blocked or broken, so ask the others too
+			continue
 		}
 		cancel()
 		var u *url.Error
@@ -88,6 +90,9 @@ func web(ctx context.Context, ifname string, pages []string) error {
 			err = u.Err
 		}
 		last = err
+	}
+	if portal {
+		return errPortal
 	}
 	return last
 }

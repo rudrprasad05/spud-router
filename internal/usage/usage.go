@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/spud/router/internal/events"
+	"github.com/rudrprasad05/spud-router/internal/events"
 )
 
 const (
@@ -59,7 +59,10 @@ func Open(dir string) (*Store, error) {
 	s := &Store{path: filepath.Join(dir, "usage.json"), boot: bootID(), now: time.Now}
 	b, err := os.ReadFile(s.path)
 	if err == nil {
-		err = json.Unmarshal(b, &s.d)
+		if json.Unmarshal(b, &s.d) != nil {
+			events.SetAside(s.path) // counting starts again; routing must not depend on it
+			s.d = data{}
+		}
 	} else if errors.Is(err, os.ErrNotExist) {
 		err = nil
 	}

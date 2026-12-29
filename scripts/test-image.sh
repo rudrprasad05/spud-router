@@ -11,19 +11,20 @@ ok() { echo "ok   $*"; }
 trap 'docker rm -f "$n" >/dev/null 2>&1 || true; docker volume rm "$n" >/dev/null 2>&1 || true; rm -rf "$t"' EXIT
 start() {
   docker rm -f "$n" >/dev/null 2>&1 || true
-  docker run -d --name "$n" --read-only --tmpfs /tmp --tmpfs /run --security-opt no-new-privileges:true \
-    --cap-drop ALL --cap-add NET_RAW --cap-add NET_ADMIN --cap-add NET_BIND_SERVICE --cap-add SETGID \
+  docker run -d --name "$n" --mac-address 02:00:5e:10:00:01 --read-only --tmpfs /tmp --tmpfs /run --security-opt no-new-privileges:true \
+    --cap-drop ALL --cap-add NET_RAW --cap-add NET_ADMIN --cap-add NET_BIND_SERVICE --cap-add SETGID ${2:-} \
     --sysctl net.ipv4.ip_forward=1 -e SPUDROUTER_VETH_AS_CARD=1 -v "$n:/data" "$1" >/dev/null
   docker exec "$n" sh -c 'ip link add wan0 type veth && ip link set wan0 address 02:00:5e:10:00:09 && ip link set veth0 up && ip link set wan0 up && ip addr add 203.0.113.2/24 dev wan0 && ip route del default && ip route add default via 203.0.113.1 dev wan0'
   addr=$(docker inspect -f '{{.NetworkSettings.Networks.bridge.IPAddress}}' "$n")
   for _ in $(seq 40); do curl -fs -o /dev/null -m 1 "http://$addr:8480/" && return; sleep .25; done
   die "panel does not start"
 }
-api() { curl -s -m 20 -b "$t/jar" -c "$t/jar" -H 'X-Spudrouter: 1' -H 'Content-Type: application/json' -X "$1" "http://$addr:8480/api/$2" ${3:+-d "$3"}; }
-login() { [[ $(api POST login '{"password":"image test pass"}') != *error* ]] || die "login"; }
+api() { curl -s -m 20 -H "X-Spudrouter-Key: $(cat "$t/key" 2>/dev/null)" -b "$t/jar" -c "$t/jar" -H 'X-Spudrouter: 1' -H 'Content-Type: application/json' -X "$1" "http://$addr:8480/api/$2" ${3:+-d "$3"}; }
+signin() { local r; r=$(api POST "$1" "$2"); [[ $r != *error* ]] || die "$1: $r"; jq -r '.key // empty' <<<"$r" >"$t/key"; }
+login() { signin login '{"password":"image test pass"}'; }
 
 start "${OLD:-$IMAGE}"
-api POST setup "{\"code\":\"$(docker exec "$n" cat /data/setup-code)\",\"password\":\"image test pass\"}" >/dev/null
+signin setup "{\"code\":\"$(docker exec "$n" cat /data/setup-code)\",\"password\":\"image test pass\"}"
 sleep 1
 lan=$(docker exec "$n" cat /sys/class/net/eth0/address)
 cfg() { # change in Python
@@ -41,6 +42,7 @@ apply "$(cfg "
 c['mode']='managed'; c['interfaces']={lan:'lan',wan:'wan'}
 c['networks']=[{'id':'home','name':'Home','parent':lan,'vlan':0,'address':'$addr/16','access':'full','dhcp':{'mode':'off','start':'','end':'','leaseMinutes':720,'dns':[]}}]")"
 docker exec "$n" nft list table inet spudrouter >/dev/null || die "no firewall table"
+docker exec "$n" spudrouter health || die "not healthy"
 ok "takes over with only the listed permissions"
 if [ -n "$OLD" ]; then
   start "$IMAGE"

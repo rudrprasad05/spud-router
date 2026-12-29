@@ -3,14 +3,14 @@
 Turns a Linux machine you already use, such as a Raspberry Pi, into a router. It runs in one
 Docker container next to everything else on the machine. There is nothing to flash.
 
-**Status:** v0.2. Tested in simulated networks, not yet on real hardware.
+**Status:** young. Tested in simulated networks on every release, and in daily use on one Raspberry Pi 5.
 
 ## What it does
 
-- **Network cards** appear by themselves. A role (Internet, LAN) belongs to the card's hardware address, so it survives a different USB port or name.
+- **Network cards** appear by themselves. A role (Internet, LAN) belongs to the card's built-in hardware address, so it survives a different USB port or name. Bonds and bridges can have a role too.
 - **Devices** appear by themselves, with maker, name, addresses and traffic. Devices behind a Wi-Fi repeater are kept apart.
-- **Networks and VLANs**, each with an access level: everything, internet only (guests), or nothing (cameras).
-- **DHCP and DNS** built in, or left to Technitium, Pi-hole or another server. It looks for other DHCP servers before it starts its own.
+- **Networks and VLANs**, each with an access level: everything, internet only (guests), or nothing (cameras). Restricted networks can still use the DNS server you give them.
+- **DHCP and DNS** built in, or left to Technitium, Pi-hole or another server. It looks for other DHCP servers, also inside a new VLAN, before it starts its own.
 - **Several internet connections** in the order you choose. If one fails, is too slow, or has used up its data plan, the next takes over. Switch by hand at any time.
 - **Speed limits** for a device, a network or a whole connection, separate for download and upload. The strictest wins.
 - **Smooth calls during downloads** (CAKE queues) on every connection with a limit.
@@ -26,7 +26,7 @@ Docker container next to everything else on the machine. There is nothing to fla
 | Mode | Container permission | Effect |
 | --- | --- | --- |
 | Observe (default) | no `NET_ADMIN` | Watches only. The kernel refuses any change |
-| Managed | `NET_ADMIN` | Owns one nftables table, plus the VLANs, addresses, routing rules and queues it added. Everything else on the host stays |
+| Managed | `NET_ADMIN` | Owns one nftables table, plus the VLANs, addresses, routing rules and queues it added, and a few marked rules in Docker's `DOCKER-USER` chain. Other programs' settings stay |
 
 ## Install
 
@@ -36,7 +36,29 @@ sudo bash install.sh              # observe
 sudo bash install.sh --managed    # may manage the network, once you confirm it in the panel
 ```
 
-Open port 8480 on the machine. The setup code is in `docker logs spudrouter`.
+Open port 8480 on the machine, with `http://` or `https://`. The setup code is in `docker logs spudrouter`.
+Running the installer again updates and keeps the mode you chose. `--observe` goes back.
+
+To check the installer first, compare the key with this fingerprint
+(`openssl pkey -pubin -in release.pub -outform DER | sha256sum`):
+`518699903db657fcd4a35c878c3e031a41a06df304957de96b669444131c71e0`
+
+```bash
+base=https://github.com/rudrprasad05/spud-router/releases/latest/download
+curl -fsSL --remote-name-all $base/install.sh $base/install.sh.sig $base/release.pub
+base64 -d install.sh.sig > sig
+openssl pkeyutl -verify -pubin -inkey release.pub -rawin -in install.sh -sigfile sig
+```
+
+## Forgotten password
+
+```bash
+sudo docker exec spudrouter spudrouter reset-password
+sudo docker restart spudrouter
+sudo docker logs spudrouter | grep "Setup code" | tail -n 1
+```
+
+Routing continues meanwhile.
 
 ## Give the network back
 
@@ -51,6 +73,14 @@ sudo docker compose start     # optional: keeps watching, changes nothing
 
 The configuration stays, so you can take over again later.
 
+## Uninstall
+
+```bash
+sudo bash install.sh --uninstall
+```
+
+It gives the network back first, and removes nothing if that fails. It then tells you how to delete your settings.
+
 ## Development
 
 Go 1.26 (downloaded by `make` if yours is older), Node 24, `nft`, `dnsmasq`, `tc`. Nothing here needs root or touches your own network.
@@ -62,4 +92,5 @@ make test-net      # real routing between simulated machines, in private namespa
 make build
 ```
 
-See [docs/architecture.md](docs/architecture.md) and [docs/release-process.md](docs/release-process.md).
+See [docs/architecture.md](docs/architecture.md), [docs/release-process.md](docs/release-process.md),
+[CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md) and [CHANGELOG.md](CHANGELOG.md).

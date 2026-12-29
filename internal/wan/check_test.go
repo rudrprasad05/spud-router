@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/spud/router/internal/netstate"
+	"github.com/rudrprasad05/spud-router/internal/netstate"
 )
 
 func TestChecks(t *testing.T) {
@@ -32,6 +32,9 @@ func TestChecks(t *testing.T) {
 	}
 	if err := web(ctx, "lo", []string{"http://127.0.0.1:1/"}); err == nil || err == errPortal {
 		t.Errorf("nothing answers there: %v", err)
+	}
+	if err := web(ctx, "lo", []string{s.URL + "/portal", s.URL + "/204"}); err != nil {
+		t.Errorf("one blocked page is no outage: %v", err)
 	}
 	set := Settings{Down: s.URL + "/down?bytes=%d", Up: s.URL + "/up"}
 	for _, up := range []bool{false, true} {

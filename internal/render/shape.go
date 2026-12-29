@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/spud/router/internal/config"
+	"github.com/rudrprasad05/spud-router/internal/config"
 )
 
 // Handle names our queues, so another program's queue is never mistaken for ours.
@@ -66,6 +66,14 @@ func classify(p func(string, ...any), r Resolved) {
 		}
 	}
 	if len(deviceClasses(r)) > 0 {
+		// A limited device that takes another address stays in its class from the first packet.
+		for _, c := range deviceClasses(r) {
+			if !strings.HasPrefix(c.id, "ip:") {
+				p("\t\tiifname @lan oifname @wan ether saddr %s update @device_seen { ip saddr : %x:%x }", c.id, Handle, c.minor)
+			}
+		}
+		p("\t\toifname @wan meta priority set ip saddr map @device_seen")
+		p("\t\tiifname @wan meta priority set ip daddr map @device_seen")
 		p("\t\toifname @wan meta priority set ip saddr map @device_class")
 		p("\t\tiifname @wan meta priority set ip daddr map @device_class")
 	}
@@ -129,12 +137,12 @@ func queue(dev string, root int, r Resolved, dir func(down, up int) int, nets []
 		parent, at := minorRoot, r.network(c.id)
 		mine := false
 		for _, i := range nets {
-			mine = mine || i == at
+			mine = mine || i == at || at < 0 // seen nowhere yet: ready wherever it appears
 		}
 		if !mine {
 			continue
 		}
-		if limited[at] {
+		if at >= 0 && limited[at] {
 			parent = minorNet + at
 		}
 		rate := dir(c.down, c.up)
@@ -160,7 +168,7 @@ func Shape(r Resolved) Shaping {
 			need, anyUp = need || l.Down > 0, anyUp || l.Up > 0
 		}
 		for _, c := range deviceClasses(r) {
-			if r.network(c.id) == i {
+			if at := r.network(c.id); at == i || at < 0 {
 				need, anyUp = need || c.down > 0, anyUp || c.up > 0
 			}
 		}

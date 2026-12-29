@@ -1,0 +1,148 @@
+table inet spudrouter {}
+delete table inet spudrouter
+table inet spudrouter {
+	set wan {
+		type ifname
+		elements = { "wan0", "wan1" }
+	}
+	set lan {
+		type ifname
+		elements = { "lan0", "lan0.20", "lan0.30" }
+	}
+	set blocked_mac {
+		type ether_addr
+		elements = { 02:00:00:00:00:0b }
+	}
+	set blocked_ip {
+		type ipv4_addr
+		elements = { 192.168.50.66 }
+	}
+	set paused_mac {
+		type ether_addr
+	}
+	set paused_ip {
+		type ipv4_addr
+	}
+	set paused_net {
+		type ifname
+		elements = { "lan0.30" }
+	}
+	set stopped_wan {
+		type ifname
+	}
+	set wan_ip {
+		type ipv4_addr
+		elements = { 192.0.2.2, 203.0.113.2 }
+	}
+	map device_class {
+		type ipv4_addr : classid
+		elements = { 192.168.50.42 : 5d0:1000 }
+	}
+	set up {
+		type ifname . ipv4_addr
+		size 16384
+		flags dynamic,timeout
+		timeout 2h
+	}
+	set down {
+		type ifname . ipv4_addr
+		size 16384
+		flags dynamic,timeout
+		timeout 2h
+	}
+	map device_seen {
+		type ipv4_addr : classid
+		size 4096
+		flags dynamic,timeout
+		timeout 1h
+	}
+	chain mark_in {
+		type filter hook prerouting priority mangle + 5; policy accept;
+		iifname "wan0" ct state new ct mark set ct mark and 0x00ffffff or 0x01000000
+		iifname "wan1" ct state new ct mark set ct mark and 0x00ffffff or 0x02000000
+		iifname != @wan ct mark and 0xff000000 != 0 meta mark set ct mark and 0xff000000
+	}
+	chain mark_out {
+		type route hook output priority mangle + 5; policy accept;
+		ct mark and 0xff000000 != 0 meta mark set ct mark and 0xff000000
+	}
+	chain input {
+		type filter hook input priority filter - 5; policy accept;
+		iifname @lan ether saddr @blocked_mac drop
+		iifname @lan ip saddr @blocked_ip drop
+		ct state established,related accept
+		iifname "lo" accept
+		iifname @wan jump from_wan
+		iifname "lan0.20" jump to_router
+		iifname "lan0.30" jump to_router
+		iifname @lan accept
+		iifname { "docker*", "br-*", "podman*", "cni*", "virbr*", "lxcbr*", "lxdbr*", "incusbr*", "tailscale*", "zt*", "tun9" } accept
+		jump from_wan
+	}
+	chain from_wan {
+		ct state invalid drop
+		meta l4proto { icmp, ipv6-icmp } accept
+		udp sport 67 udp dport 68 accept
+		udp sport 547 udp dport 546 accept
+		udp dport 51820 accept
+		counter drop
+	}
+	chain to_router {
+		udp dport { 53, 67 } accept
+		tcp dport 53 accept
+		meta l4proto { icmp, ipv6-icmp } accept
+		counter drop
+	}
+	chain forward {
+		type filter hook forward priority filter - 5; policy accept;
+		iifname @lan ether saddr @blocked_mac drop
+		iifname @lan ip saddr @blocked_ip drop
+		oifname @lan ip daddr @blocked_ip drop
+		oifname @wan ether saddr @paused_mac drop
+		oifname @wan ip saddr @paused_ip drop
+		iifname @wan ip daddr @paused_ip drop
+		iifname @paused_net oifname @wan drop
+		iifname @wan oifname @paused_net drop
+		oifname @stopped_wan drop
+		iifname @stopped_wan drop
+		ct state established,related accept
+		iifname @wan ct state invalid drop
+		iifname @lan oifname @wan ip saddr != { 192.168.50.0/24, 192.168.60.0/24, 192.168.70.0/24 } counter drop
+		iifname @wan ct status dnat accept
+		iifname @wan counter drop
+		iifname "lan0.20" ct status dnat ct original ip daddr 192.168.60.1 ct original proto-dst 53 accept
+		iifname "lan0.20" ip daddr 192.168.50.42 meta l4proto { tcp, udp } th dport 53 accept
+		iifname "lan0.20" ct status dnat ct original ip daddr @wan_ip accept
+		iifname "lan0.20" oifname @wan ip daddr { 10.0.0.0/8, 100.64.0.0/10, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16 } counter drop
+		iifname "lan0.20" oifname @wan accept
+		iifname "lan0.20" counter drop
+		iifname "lan0.30" ct status dnat ct original ip daddr 192.168.70.1 ct original proto-dst 53 accept
+		iifname "lan0.30" counter drop
+		iifname @lan accept
+		iifname { "docker*", "br-*", "podman*", "cni*", "virbr*", "lxcbr*", "lxdbr*", "incusbr*", "tailscale*", "zt*", "tun9" } accept
+		counter drop
+	}
+	chain account {
+		type filter hook forward priority filter + 10; policy accept;
+		iifname @lan oifname @wan update @up { oifname . ip saddr counter }
+		iifname @wan oifname @lan update @down { iifname . ip daddr counter }
+		oifname @wan tcp flags syn tcp option maxseg size set rt mtu
+		iifname "lan0.20" oifname @wan meta priority set 5d0:401
+		iifname @wan oifname "lan0.20" meta priority set 5d0:401
+		iifname @lan oifname @wan ether saddr 02:00:00:00:00:0a update @device_seen { ip saddr : 5d0:1000 }
+		oifname @wan meta priority set ip saddr map @device_seen
+		iifname @wan meta priority set ip daddr map @device_seen
+		oifname @wan meta priority set ip saddr map @device_class
+		iifname @wan meta priority set ip daddr map @device_class
+	}
+	chain dstnat {
+		type nat hook prerouting priority dstnat - 5; policy accept;
+		iifname @wan tcp dport 8080 dnat ip to 192.168.50.42:80
+		iifname @lan ip daddr @wan_ip tcp dport 8080 dnat ip to 192.168.50.42:80
+	}
+	chain srcnat {
+		type nat hook postrouting priority srcnat - 5; policy accept;
+		ip saddr { 192.168.50.0/24, 192.168.60.0/24, 192.168.70.0/24 } oifname @wan masquerade
+		oifname @lan ct status dnat ct original ip daddr @wan_ip ip saddr { 192.168.50.0/24, 192.168.60.0/24, 192.168.70.0/24 } masquerade
+	}
+}

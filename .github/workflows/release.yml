@@ -17,47 +17,68 @@ jobs:
   test:
     uses: ./.github/workflows/ci.yml
 
-  release:
+  # Runs code of other projects (npm, Go modules, Alpine). It can push an image, but it cannot
+  # sign one, and routers only install what is signed.
+  build:
     needs: test
     runs-on: ubuntu-24.04
-    environment: release # holds RELEASE_SIGNING_KEY; add yourself as reviewer for a manual gate
     permissions:
-      contents: write
+      contents: read
       packages: write
-    env:
-      TAG: ${{ github.ref_name }}
-      IMAGE: ghcr.io/${{ github.repository }}
+    outputs:
+      image: ${{ steps.push.outputs.image }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.26.x"
           check-latest: true
+          cache: false # a release never uses files another run left behind
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
-          cache: npm
-          cache-dependency-path: web/package-lock.json
       - run: make setup
-      - run: make build-linux VERSION="$TAG"
+      - run: make build-linux VERSION="$GITHUB_REF_NAME"
       - name: Build and push the image
+        id: push
         env:
           GH_TOKEN: ${{ github.token }}
+          IMAGE: ghcr.io/${{ github.repository }}
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq qemu-user-static
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker buildx create --use
+          docker buildx create --use --driver-opt image=moby/buildkit@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
           docker buildx build --platform linux/amd64,linux/arm64 --push --metadata-file "$RUNNER_TEMP/meta.json" \
-            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" -t "${IMAGE,,}:$TAG" .
-          echo "DIGEST=$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/meta.json")" >> "$GITHUB_ENV"
+            --provenance=mode=max --sbom=generator=docker/buildkit-syft-scanner@sha256:a190379321cf51fba8c284a1834555b55e7bf58d577d574db23370461defc430 \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" -t "${IMAGE,,}:$GITHUB_REF_NAME" .
+          echo "image=${IMAGE,,}@$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/meta.json")" >>"$GITHUB_OUTPUT"
+
+  # The only job that sees the signing key. It runs nothing but this repository's shell scripts.
+  sign:
+    needs: build
+    runs-on: ubuntu-24.04
+    environment: release # holds RELEASE_SIGNING_KEY; add yourself as reviewer for a manual gate
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.ref_name }}
+      IMAGE: ${{ needs.build.outputs.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Sign
         env:
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
         run: |
           [ -n "$RELEASE_SIGNING_KEY" ] || { echo "RELEASE_SIGNING_KEY is not set"; exit 1; }
-          (umask 077; printf '%s\n' "$RELEASE_SIGNING_KEY" > "$RUNNER_TEMP/key")
-          scripts/release/package.sh "$TAG" "${IMAGE,,}@$DIGEST" "$RUNNER_TEMP/key"
+          [[ "$IMAGE" =~ ^ghcr\.io/[a-z0-9./_-]+@sha256:[0-9a-f]{64}$ ]] || { echo "unexpected image: $IMAGE"; exit 1; }
+          (umask 077; printf '%s\n' "$RELEASE_SIGNING_KEY" >"$RUNNER_TEMP/key")
+          scripts/release/package.sh "$TAG" "$IMAGE" "$RUNNER_TEMP/key"
+          rm "$RUNNER_TEMP/key"
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$TAG" --title "$TAG" --generate-notes dist/install.sh dist/manifest.txt dist/manifest.txt.sig dist/SHA256SUMS
+        run: gh release create "$TAG" --title "$TAG" --generate-notes dist/install.sh dist/install.sh.sig dist/host.tar.gz dist/release.pub dist/manifest.txt dist/manifest.txt.sig dist/SHA256SUMS

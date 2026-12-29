@@ -1,0 +1,45 @@
+# Changelog
+
+## v0.2.1
+
+An independent review of v0.2.0 found the problems below. Each fix has a test.
+
+### Security
+
+- Network cards without a role are treated like the internet. Before, they were trusted. Taking over is refused while such a card carries the internet connection.
+- Guests can no longer reach private networks behind the provider's router.
+- Container ports that Docker does not publish are no longer reachable from home networks.
+- Traffic with a made-up sender address no longer leaves the house.
+- The panel decides by the interface a connection arrives through, also for IPv6 and before setup.
+- The session cookie alone no longer opens the panel. **You have to sign in again after this update.**
+- Wrong passwords lock out only the address they come from, and no longer fill the activity log.
+- HTTPS on the same port, with a certificate authority that is limited to local addresses and names.
+- DHCP and DNS run under their own account. Installations from before this version need `install.sh` once for that.
+- A device can no longer take the name `wpad`, and guests cannot take names at all.
+- A device keeps its speed limit when it takes more addresses.
+- The firewall is loaded before the network when the host starts (needs `install.sh` once).
+- The signing key is only visible to a job that runs no code of other projects. The installer is signed.
+
+### Fixes
+
+- The whole ruleset is compared, so a flushed table or a foreign rule is repaired. A failed repair is tried again.
+- The health check covers firewall, routes, queues, DHCP and DNS. An update that breaks one of them goes back.
+- Running the installer again keeps the mode. Before, it returned a managed router to observing.
+- Guests can use a DNS server in a container or on another device, if DHCP names it.
+- Other DHCP servers are also found when one of ours is running already, and inside new VLANs.
+- One blocked test page no longer takes a connection down. Failing connections wait longer each time, or as long as you set.
+- Speed tests use at most 200 MB a day for each connection.
+- A damaged configuration falls back to the last good revision. `release` works without one.
+- Three addresses no longer make a device a repeater for good. You can say that it is one device.
+- When the router's address changes, the old one works until you confirm.
+- Bonds and bridges can have a role. Wi-Fi cards with changing addresses keep theirs.
+- The panel shows failed, held back and overdue updates.
+- `install.sh --uninstall`.
+
+## v0.2.0
+
+Several internet connections with failover, speed limits, data plans, schedules, usage, backup, Technitium import.
+
+## v0.1.0
+
+First release: cards, devices, networks, VLANs, DHCP, DNS, firewall, changes that undo themselves, signed updates.

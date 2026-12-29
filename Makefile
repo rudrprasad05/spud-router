@@ -18,7 +18,7 @@ help:
 	 "make image     container image spudrouter:dev"
 
 setup:
-	cd web && npm ci
+	cd web && npm ci --ignore-scripts
 
 dev-web:
 	cd web && npm run dev -- --host 127.0.0.1
@@ -38,14 +38,18 @@ check:
 	scripts/check-private.sh
 	bash -n scripts/test-netns.sh
 	bash -n scripts/test-wan.sh
+	bash -n scripts/test-guard.sh
 	bash -n scripts/test-image.sh
 	bash -n scripts/test-update.sh
 	bash -n deploy/install.sh
+	bash -n scripts/release/package.sh
 	bash -n deploy/spudrouter-update
+	sh -n deploy/spudrouter-early
 	cd web && npm run check
 
 test:
 	go test ./...
+	cd web && npm test
 	scripts/test-update.sh
 
 test-net:

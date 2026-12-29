@@ -1,11 +1,13 @@
 package render
 
 import (
+	"cmp"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
-	"github.com/spud/router/internal/config"
+	"github.com/rudrprasad05/spud-router/internal/config"
 )
 
 // The top eight bits of a packet mark say through which internet card a connection came in,
@@ -70,7 +72,12 @@ func liveSets(r Resolved) []liveSet {
 		}
 	}
 	used := map[string]bool{}
-	for _, c := range deviceClasses(r) {
+	own1st := deviceClasses(r)
+	// A device behind a repeater keeps its own limit, even if the repeater has one as well.
+	slices.SortStableFunc(own1st, func(a, b class) int {
+		return cmp.Compare(btoi(!strings.HasPrefix(a.id, "ip:")), btoi(!strings.HasPrefix(b.id, "ip:")))
+	})
+	for _, c := range own1st {
 		for _, ip := range r.addresses(c.id) {
 			if !used[ip] { // two devices cannot share a map key
 				used[ip] = true
@@ -85,6 +92,13 @@ func liveSets(r Resolved) []liveSet {
 		{"paused_mac", "ether_addr", macs}, {"paused_ip", "ipv4_addr", ips}, {"paused_net", "ifname", links},
 		{"stopped_wan", "ifname", stopped}, {"wan_ip", "ipv4_addr", own}, {"device_class", "ipv4_addr : classid", classes},
 	}
+}
+
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 // Sets renders a transaction that updates only the live parts, so counters keep running.

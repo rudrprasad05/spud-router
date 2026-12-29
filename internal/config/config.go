@@ -55,6 +55,8 @@ type Config struct {
 	Limits       []Limit           `json:"limits"`
 	Schedules    []Schedule        `json:"schedules"`
 	Timezone     string            `json:"timezone"` // for schedules and data plans; empty is UTC
+	// FailbackMinutes is how long a connection must work again before it replaces another one.
+	FailbackMinutes int `json:"failbackMinutes"`
 }
 
 // WAN holds the owner's wishes for one internet card. Rates are in kbit/s, 0 is no limit.
@@ -439,6 +441,9 @@ func (c Config) Validate() error {
 		if fw[fmt.Sprintf("%s/%d", o.Proto, o.Port)] {
 			bad("port %s/%d is both forwarded and open on the router", o.Proto, o.Port)
 		}
+	}
+	if c.FailbackMinutes < 0 || c.FailbackMinutes > 24*60 {
+		bad("the wait before switching back must be between 0 and 1440 minutes")
 	}
 	if _, err := time.LoadLocation(c.Timezone); err != nil || c.Timezone == "Local" {
 		bad("unknown time zone %q", c.Timezone)

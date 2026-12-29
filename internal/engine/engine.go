@@ -17,10 +17,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/spud/router/internal/config"
-	"github.com/spud/router/internal/events"
-	"github.com/spud/router/internal/netstate"
-	"github.com/spud/router/internal/render"
+	"github.com/rudrprasad05/spud-router/internal/config"
+	"github.com/rudrprasad05/spud-router/internal/events"
+	"github.com/rudrprasad05/spud-router/internal/netstate"
+	"github.com/rudrprasad05/spud-router/internal/render"
 )
 
 const (
@@ -67,6 +67,13 @@ type Engine struct {
 	lastErr string
 	live    render.Runtime
 	queued  map[string]string // tc commands in force by card
+	rules   string            // ruleset as rendered at the last execute
+	loaded  string            // the same ruleset as the kernel lists it
+	faulty  string            // what is wrong now, for the health check
+	retry   time.Duration     // wait between attempts after a failure
+	retryAt time.Time
+	// keepAddrs holds on to replaced router addresses while a change waits to be confirmed.
+	keepAddrs bool
 	// Addresses looks up a device's current addresses.
 	Addresses func(id string) []string
 	// Confirm window; tests shorten it.
@@ -82,19 +89,24 @@ func Open(dir string, log *events.Log) (*Engine, error) {
 	e := &Engine{dir: dir, log: log, current: config.Default(), Window: 60 * time.Second,
 		dns: &dnsmasq{dir: filepath.Join(dir, "dnsmasq")}}
 	if b, err := os.ReadFile(e.path("config.json")); err == nil {
-		if err := json.Unmarshal(b, &e.current); err != nil {
-			return nil, fmt.Errorf("config.json is damaged (%w); restore one from %s", err, e.path("revisions"))
+		var c config.Config
+		bad := json.Unmarshal(b, &c)
+		if c = config.Normalize(c); bad == nil {
+			bad = c.Validate()
 		}
-		e.current = config.Normalize(e.current)
-		if err := e.current.Validate(); err != nil {
-			return nil, fmt.Errorf("config.json is not valid: %w", err)
+		if bad == nil {
+			e.current = c
+		} else {
+			e.fallBack(bad)
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
 	if b, err := os.ReadFile(e.path("owned.json")); err == nil {
 		if err := json.Unmarshal(b, &e.owned); err != nil {
-			return nil, fmt.Errorf("owned.json is damaged: %w", err)
+			events.SetAside(e.path("owned.json"))
+			e.owned = findOwned()
+			log.Add("error", "config", "The list of changes to this host was damaged. It was rebuilt from what is there; addresses of home networks may stay after a release.")
 		}
 	}
 	// Losing this file only means that schedules and the connection choice are worked out again.
@@ -102,6 +114,21 @@ func Open(dir string, log *events.Log) (*Engine, error) {
 		_ = json.Unmarshal(b, &e.live)
 	}
 	return e, nil
+}
+
+// fallBack uses the newest saved revision that still works. Without one, the host's own routing
+// stays in charge and the panel shows why.
+func (e *Engine) fallBack(why error) {
+	events.SetAside(e.path("config.json"))
+	for _, r := range e.Revisions() {
+		if r.Config.Validate() == nil {
+			e.current = r.Config
+			_ = events.WriteJSON(e.path("config.json"), r.Config)
+			e.log.Add("error", "config", fmt.Sprintf("The configuration file was damaged (%v). Revision %d is used instead.", why, r.Revision))
+			return
+		}
+	}
+	e.log.Add("error", "config", fmt.Sprintf("The configuration file was damaged (%v) and no earlier revision works. The host's own routing is used.", why))
 }
 
 func (e *Engine) path(f string) string { return filepath.Join(e.dir, f) }
@@ -116,6 +143,19 @@ func (e *Engine) Start() {
 		_ = os.Remove(e.path("pending.json"))
 	}
 	e.setErr(e.execute(e.current))
+	if e.lastErr == "" {
+		e.faulty = ""
+	}
+}
+
+// Health explains what keeps the router from doing its job, or is empty.
+func (e *Engine) Health() string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.lastErr != "" {
+		return e.lastErr
+	}
+	return e.faulty
 }
 
 // Stop ends DHCP and DNS. Kernel routing and firewall rules stay, so the internet keeps
@@ -152,6 +192,12 @@ func (e *Engine) setErr(err error) {
 	s := ""
 	if err != nil {
 		s = err.Error()
+	}
+	if s == "" {
+		e.retry = 0
+	} else {
+		e.retry = min(max(2*e.retry, 10*time.Second), 5*time.Minute)
+		e.retryAt = time.Now().Add(e.retry)
 	}
 	if s != "" && s != e.lastErr {
 		e.log.Add("error", "service", "Could not apply the configuration: "+s)
@@ -218,6 +264,12 @@ func (e *Engine) SetLive(rt render.Runtime) error {
 		// The table is missing: the repair that follows puts everything in place.
 		return fmt.Errorf("firewall sets: %s", out)
 	}
+	if l, err := listing(ctx, r); err == nil && e.loaded != "" {
+		// Only the sets were written, so rules that changed meanwhile still count as damage.
+		rules, _, _ := strings.Cut(e.loaded, setsBelow)
+		_, sets, _ := strings.Cut(l, setsBelow)
+		e.loaded = rules + setsBelow + sets
+	}
 	if err := e.route(r); err != nil {
 		return err
 	}
@@ -240,7 +292,22 @@ func (e *Engine) resolve(c config.Config) (render.Resolved, []netstate.Interface
 		}
 	}
 	byMAC, cards := map[string]string{}, map[string]netstate.Interface{}
+	role := map[string]string{}
 	for _, i := range ifs {
+		if i.Physical() {
+			role[i.Name] = c.Interfaces[i.MAC]
+		}
+	}
+	for _, i := range ifs {
+		// A tunnel that carries the default route is somebody's internet, not a part of the home.
+		if i.Kind == "container" && i.Master == "" || i.Kind == "tunnel" && !i.HasDefault || i.Kind == "macvlan" && role[i.Parent] == config.RoleLAN {
+			if i.Kind != "container" || !strings.HasPrefix(i.Name, "veth") {
+				r.Trusted = append(r.Trusted, i.Name)
+			}
+			if i.Kind == "tunnel" {
+				r.Tunnels = append(r.Tunnels, i.Name)
+			}
+		}
 		if !i.Physical() {
 			continue
 		}
@@ -251,6 +318,8 @@ func (e *Engine) resolve(c config.Config) (render.Resolved, []netstate.Interface
 		}
 	}
 	sort.Strings(r.WAN)
+	sort.Strings(r.Trusted)
+	sort.Strings(r.Tunnels)
 	for _, w := range c.Links() {
 		if i, ok := cards[w.MAC]; ok {
 			l := render.Link{WAN: w, Interface: i.Name, Gateway: i.Gateway}
@@ -274,12 +343,60 @@ func (e *Engine) resolve(c config.Config) (render.Resolved, []netstate.Interface
 
 // Plan checks a configuration against the live system without changing anything.
 func (e *Engine) Plan(ctx context.Context, c config.Config) Plan {
+	c = config.Normalize(c)
+	found := e.otherServers(ctx, c)
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.plan(ctx, config.Normalize(c))
+	return e.plan(ctx, c, found)
 }
 
-func (e *Engine) plan(ctx context.Context, c config.Config) Plan {
+// otherServers looks for DHCP servers on networks where ours would start to answer. It waits
+// for answers, so it does not hold the lock that repairs and failover need.
+func (e *Engine) otherServers(ctx context.Context, c config.Config) map[string][]string {
+	if c.Mode != config.ModeManaged || c.Validate() != nil || !netstate.CanManage() {
+		return nil
+	}
+	e.mu.Lock()
+	r, ifs, _, err := e.resolve(c)
+	served := map[string]bool{}
+	if e.dns.alive() {
+		for _, l := range e.dns.serves {
+			served[l] = true
+		}
+	}
+	e.mu.Unlock()
+	if err != nil {
+		return nil
+	}
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	out := map[string][]string{}
+	for i, n := range r.Nets {
+		if n.DHCP.Mode != config.ServiceBuiltin || served[n.Link] {
+			continue
+		}
+		wg.Go(func() {
+			link := n.Link
+			if !hasLink(ifs, link) { // a new VLAN: look inside it through a link that exists only now
+				var done func()
+				var err error
+				if link, done, err = probeLink(n.Parent, n.VLAN, i); err != nil {
+					return
+				}
+				defer done()
+			}
+			if f, _ := ProbeDHCP(ctx, link, probeWait); len(f) > 0 {
+				mu.Lock()
+				out[n.ID] = f
+				mu.Unlock()
+			}
+		})
+	}
+	wg.Wait()
+	return out
+}
+
+func (e *Engine) plan(ctx context.Context, c config.Config, found map[string][]string) Plan {
 	old := e.active()
 	p := Plan{Steps: Describe(old, c), Warnings: []string{}, Errors: []string{}}
 	fail := func(f string, a ...any) { p.Errors = append(p.Errors, fmt.Sprintf(f, a...)) }
@@ -298,7 +415,8 @@ func (e *Engine) plan(ctx context.Context, c config.Config) Plan {
 	}
 	p.NFT = render.NFT(r)
 	if render.NeedsDnsmasq(r) {
-		p.Dnsmasq = render.Dnsmasq(r, e.dns.dir)
+		user, group := dnsUser()
+		p.Dnsmasq = render.Dnsmasq(r, e.dns.dir, user, group)
 	}
 	if !netstate.CanManage() {
 		fail("The container was started without NET_ADMIN, so the kernel will refuse changes. Start it with the managed compose file.")
@@ -306,6 +424,23 @@ func (e *Engine) plan(ctx context.Context, c config.Config) Plan {
 	}
 	if !netstate.Forwarding() && enableForwarding() != nil {
 		fail("The host does not forward traffic. Run on the host: sudo sysctl -w net.ipv4.ip_forward=1")
+	}
+	for _, i := range ifs {
+		if i.Physical() && i.HasDefault && c.Interfaces[i.MAC] == "" {
+			fail("%s is connected to the internet but has no role. Choose Internet or Not used for it under Interfaces.", i.Name)
+		}
+	}
+	if m := moved(e.current, c); m != "" {
+		warn("The router moves to %s. Its old address keeps working until you confirm, and you have five times as long for that. Devices follow when they reconnect.", m)
+	}
+	switch why, bypassed := foreignPolicy(); {
+	case why == "":
+	case !bypassed:
+		warn("%s It decides before this router does, so choosing a connection here has no effect while it runs.", why)
+	case old.Mode == config.ModeObserve:
+		fail("%s Traffic would go around it after the takeover. Turn it off first.", why)
+	default:
+		warn("%s This router's own rules go first, so traffic goes around it.", why)
 	}
 	for _, m := range missing {
 		warn("%s: its network card is not plugged in. The network starts when the card returns.", m)
@@ -347,18 +482,10 @@ func (e *Engine) plan(ctx context.Context, c config.Config) Plan {
 		if netstate.PortInUse(67) {
 			fail("Another program on this router already serves DHCP (port 67). Set DHCP to “Another server”, or stop that program first.")
 		}
-		var wg sync.WaitGroup
-		found := make([][]string, len(r.Nets))
-		for i, n := range r.Nets {
-			if n.DHCP.Mode == config.ServiceBuiltin && hasLink(ifs, n.Link) {
-				wg.Go(func() { found[i], _ = ProbeDHCP(ctx, n.Link, probeWait) })
-			}
-		}
-		wg.Wait()
-		for i, f := range found {
-			if len(f) > 0 {
-				fail("%s already has a DHCP server at %s. Two servers hand out conflicting addresses.", r.Nets[i].Name, strings.Join(f, ", "))
-			}
+	}
+	for _, n := range r.Nets {
+		if f := found[n.ID]; len(f) > 0 {
+			fail("%s already has a DHCP server at %s. Two servers hand out conflicting addresses.", n.Name, strings.Join(f, ", "))
 		}
 	}
 	if c.DNS.Mode == config.ServiceBuiltin && len(r.Nets) > 0 && !(e.dns.alive() && e.dns.dns) && netstate.PortInUse(53) {
@@ -377,6 +504,35 @@ func (e *Engine) plan(ctx context.Context, c config.Config) Plan {
 	return p
 }
 
+// moved returns the new address of the first network whose router address changes.
+func moved(old, c config.Config) string {
+	if old.Mode != config.ModeManaged {
+		return ""
+	}
+	for _, n := range c.Networks {
+		for _, o := range old.Networks {
+			if o.ID == n.ID && o.Address != n.Address {
+				return n.Prefix().Addr().String()
+			}
+		}
+	}
+	return ""
+}
+
+// oldAddrs lists addresses of ours that the current configuration no longer uses.
+func (e *Engine) oldAddrs() (out []ownedAddr) {
+	for _, a := range e.owned.Addrs {
+		used := false
+		for _, n := range e.current.Networks {
+			used = used || n.Address == a.CIDR
+		}
+		if !used {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
 func hasLink(ifs []netstate.Interface, name string) bool {
 	for _, i := range ifs {
 		if i.Name == name {
@@ -388,6 +544,8 @@ func hasLink(ifs []netstate.Interface, name string) bool {
 
 // Apply makes c active and starts the confirmation countdown.
 func (e *Engine) Apply(ctx context.Context, c config.Config) (Plan, error) {
+	c = config.Normalize(c)
+	found := e.otherServers(ctx, c)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.pending != nil {
@@ -396,8 +554,7 @@ func (e *Engine) Apply(ctx context.Context, c config.Config) (Plan, error) {
 	if c.Revision != e.current.Revision {
 		return Plan{}, ErrConflict
 	}
-	c = config.Normalize(c)
-	p := e.plan(ctx, c)
+	p := e.plan(ctx, c, found)
 	if len(p.Errors) > 0 {
 		return p, errors.New("the change was not applied")
 	}
@@ -406,20 +563,26 @@ func (e *Engine) Apply(ctx context.Context, c config.Config) (Plan, error) {
 	if c.Mode == config.ModeObserve && e.current.Mode == config.ModeObserve {
 		return p, e.commit(c)
 	}
-	pend := &Pending{Deadline: time.Now().Add(e.Window).Unix(), Config: c}
+	window := e.Window
+	if moved(e.current, c) != "" {
+		window *= 5 // the browser may first have to find the router again
+	}
+	pend := &Pending{Deadline: time.Now().Add(window).Unix(), Config: c}
 	if err := events.WriteJSON(e.path("pending.json"), pend); err != nil {
 		return p, err
 	}
+	e.keepAddrs = true // the panel must stay reachable where it was opened, to confirm there
 	if err := e.execute(c); err != nil {
+		e.keepAddrs = false
 		back := e.execute(e.current)
 		_ = os.Remove(e.path("pending.json"))
 		e.setErr(back)
 		e.log.Add("error", "config", "A change failed and was undone: "+err.Error())
 		return p, fmt.Errorf("the change failed and was undone: %w", err)
 	}
-	e.lastErr = ""
+	e.setErr(nil)
 	e.pending = pend
-	e.timer = time.AfterFunc(e.Window, func() {
+	e.timer = time.AfterFunc(window, func() {
 		e.mu.Lock()
 		defer e.mu.Unlock()
 		if e.pending == pend {
@@ -455,6 +618,10 @@ func (e *Engine) Confirm() error {
 	e.timer.Stop()
 	e.pending = nil
 	_ = os.Remove(e.path("pending.json"))
+	e.keepAddrs = false
+	if len(e.oldAddrs()) > 0 {
+		e.setErr(e.execute(e.current)) // now the old addresses may go
+	}
 	e.log.Add("info", "config", fmt.Sprintf("Revision %d confirmed.", e.current.Revision))
 	return nil
 }
@@ -472,6 +639,7 @@ func (e *Engine) Rollback() error {
 func (e *Engine) rollback(msg string) {
 	e.timer.Stop()
 	e.pending = nil
+	e.keepAddrs = false
 	e.setErr(e.execute(e.current))
 	_ = os.Remove(e.path("pending.json"))
 	e.log.Add("warning", "config", msg)
@@ -492,7 +660,8 @@ func (e *Engine) Revisions() []Revision {
 }
 
 // Reconcile repairs drift: a card that came back, a flushed ruleset, a dead DHCP server.
-func (e *Engine) Reconcile() {
+// After a failure it waits longer each time, unless now is set.
+func (e *Engine) Reconcile(now bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	c := e.active()
@@ -505,16 +674,22 @@ func (e *Engine) Reconcile() {
 		return
 	}
 	why := e.drift(r, ifs)
-	if why == "" {
-		if e.lastErr != "" {
-			e.setErr(nil)
+	e.faulty = why
+	if e.lastErr != "" {
+		// The last attempt stopped half way. Looking right is not enough; it must run through.
+		if !now && time.Now().Before(e.retryAt) {
+			return
 		}
+	} else if why == "" {
 		return
-	}
-	if e.lastErr == "" {
+	} else {
 		e.log.Add("warning", "service", "Repairing: "+why)
 	}
-	e.setErr(e.execute(c))
+	err = e.execute(c)
+	e.setErr(err)
+	if err == nil {
+		e.faulty = ""
+	}
 }
 
 // Describe lists the differences between two configurations in plain words.

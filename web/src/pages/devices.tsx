@@ -12,7 +12,7 @@ import {
 import { SpecList } from "@/components/kana/spec";
 import { StatusBadge, ToneBadge } from "@/components/kana/status";
 import { RelTime } from "@/components/kana/time";
-import { SpeedField, TextField } from "@/components/field";
+import { SelectField, SpeedField, TextField } from "@/components/field";
 import { Button } from "@/components/ui/button";
 import {
   Sheet,
@@ -90,6 +90,7 @@ function DeviceSheet({
   const [down, setDown] = useState(limit?.down ?? 0);
   const [up, setUp] = useState(limit?.up ?? 0);
   const [busy, setBusy] = useState(false);
+  const [single, setSingle] = useState(device.single);
   const network = config?.networks.find((n) => inside(n.address, ip));
   const taken = config?.reservations.find(
     (r) => r.ip === ip && r.mac !== device.mac,
@@ -110,6 +111,11 @@ function DeviceSheet({
       if (name !== device.name || !device.known)
         await api("PATCH", `devices/${encodeURIComponent(device.id)}`, {
           name: name.trim(),
+        });
+      if (single !== device.single)
+        await api("PATCH", `devices/${encodeURIComponent(device.id)}`, {
+          name: name.trim(),
+          single,
         });
       const slower = down !== (limit?.down ?? 0) || up !== (limit?.up ?? 0);
       if (slower) edit((c) => setLimit(c, { target, down, up }));
@@ -210,6 +216,18 @@ function DeviceSheet({
                 onChange={setUp}
               />
             </div>
+          ) : null}
+          {device.repeater || device.single ? (
+            <SelectField
+              label="Several addresses mean"
+              value={single ? "one" : "many"}
+              onChange={(v) => setSingle(v === "one")}
+              options={[
+                { value: "many", label: "A repeater with devices behind it" },
+                { value: "one", label: "One device" },
+              ]}
+              hint="A server with several addresses is one device."
+            />
           ) : null}
           <SpecList
             items={[

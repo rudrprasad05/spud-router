@@ -7,17 +7,20 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
 
-	"github.com/spud/router/internal/config"
-	"github.com/spud/router/internal/events"
-	"github.com/spud/router/internal/netstate"
-	"github.com/spud/router/internal/render"
+	"github.com/rudrprasad05/spud-router/internal/config"
+	"github.com/rudrprasad05/spud-router/internal/events"
+	"github.com/rudrprasad05/spud-router/internal/netstate"
+	"github.com/rudrprasad05/spud-router/internal/render"
 	"github.com/vishvananda/netlink"
+	"golang.org/x/sys/unix"
 )
 
 // owned records what this program added to the host, so it removes exactly that and never
@@ -93,6 +96,13 @@ func (e *Engine) execute(c config.Config) error {
 	if out, err := run(ctx, render.NFT(r), "nft", "-f", "-"); err != nil {
 		return fmt.Errorf("firewall: %s", out)
 	}
+	e.rules = render.Rules(r)
+	if e.loaded, err = listing(ctx, r); err != nil {
+		return err
+	}
+	if err := e.saveEarly(r); err != nil {
+		return err
+	}
 	if err := dockerUser(ctx, r); err != nil {
 		return err
 	}
@@ -111,6 +121,18 @@ func (e *Engine) execute(c config.Config) error {
 	if err := e.shape(ctx, r); err != nil {
 		return err
 	}
+	if e.keepAddrs {
+		for _, a := range e.owned.Addrs {
+			if !want.hasAddr(a.Link, a.CIDR) {
+				want.Addrs = append(want.Addrs, a)
+			}
+		}
+		for _, l := range e.owned.Links {
+			if !want.hasLink(l) {
+				want.Links = append(want.Links, l)
+			}
+		}
+	}
 	want.Queues, want.Ingress, want.Routes = e.owned.Queues, e.owned.Ingress, e.owned.Routes
 	if err := e.prune(want); err != nil {
 		return err
@@ -119,7 +141,8 @@ func (e *Engine) execute(c config.Config) error {
 		e.dns.stop()
 		return nil
 	}
-	return e.dns.ensure(render.Dnsmasq(r, e.dns.dir), render.ServesDHCP(r), c.DNS.Mode == config.ServiceBuiltin)
+	user, group := dnsUser()
+	return e.dns.ensure(render.Dnsmasq(r, e.dns.dir, user, group), served(r), render.ServesDHCP(r), c.DNS.Mode == config.ServiceBuiltin)
 }
 
 func (e *Engine) saveOwned() error { return events.WriteJSON(e.path("owned.json"), e.owned) }
@@ -223,6 +246,8 @@ func (e *Engine) prune(want owned) error {
 
 func (e *Engine) teardown(ctx context.Context) error {
 	e.dns.stop()
+	e.rules, e.loaded = "", ""
+	_ = os.Remove(e.path("early.nft"))
 	if !netstate.CanManage() {
 		if len(e.owned.Links)+len(e.owned.Addrs)+len(e.owned.Queues)+len(e.owned.Ingress) > 0 || e.owned.Routes {
 			return errors.New("cannot remove earlier changes without NET_ADMIN; start the managed container once")
@@ -260,10 +285,19 @@ func dockerUser(ctx context.Context, r render.Resolved) error {
 	}
 	fwd, _ := run(ctx, "", "nft", "list", "chain", "ip", "filter", "FORWARD")
 	if strings.Contains(fwd, "policy drop") {
+		// Only between networks, the internet and tunnels. Docker keeps deciding what reaches its
+		// containers, so a port that was not published stays closed. Our own table has already
+		// dropped what must not pass.
+		pair := func(in, out string) {
+			fmt.Fprintf(&b, "insert rule ip filter DOCKER-USER iifname %q oifname %q accept comment %q\n", in, out, render.Table)
+		}
 		for _, n := range r.Nets {
-			for _, dir := range []string{"iifname", "oifname"} {
-				// Our own table has already dropped what must not pass.
-				fmt.Fprintf(&b, "insert rule ip filter DOCKER-USER %s %q accept comment %q\n", dir, n.Link, render.Table)
+			for _, o := range slices.Concat(r.WAN, r.Tunnels) {
+				pair(n.Link, o)
+				pair(o, n.Link)
+			}
+			for _, o := range r.Nets {
+				pair(n.Link, o.Link)
 			}
 		}
 	}
@@ -278,20 +312,17 @@ func dockerUser(ctx context.Context, r render.Resolved) error {
 
 func (e *Engine) drift(r render.Resolved, ifs []netstate.Interface) string {
 	ctx := context.Background()
-	out, err := run(ctx, "", "nft", "list", "set", "inet", render.Table, "lan")
+	l, err := listing(ctx, r)
 	if err != nil {
 		return "the firewall table was removed by another program"
 	}
-	wans, _ := run(ctx, "", "nft", "list", "set", "inet", render.Table, "wan")
-	for _, w := range r.WAN {
-		if !strings.Contains(wans, `"`+w+`"`) {
-			return "internet card " + w + " appeared"
-		}
+	if l != e.loaded {
+		return "the firewall rules were changed by another program"
+	}
+	if render.Rules(r) != e.rules {
+		return "a network card or tunnel came or went"
 	}
 	for _, n := range r.Nets {
-		if !strings.Contains(out, `"`+n.Link+`"`) {
-			return "the card for " + n.Name + " appeared"
-		}
 		ok := false
 		for _, i := range ifs {
 			if i.Name == n.Link {
@@ -328,6 +359,7 @@ type dnsmasq struct {
 	done      chan struct{}
 	conf      string
 	dhcp, dns bool
+	serves    []string // links that get addresses from it
 	out       *bytes.Buffer
 }
 
@@ -355,7 +387,29 @@ func (d *dnsmasq) check(ctx context.Context, conf string) error {
 	return nil
 }
 
-func (d *dnsmasq) ensure(conf string, dhcp, dns bool) error {
+// dnsUser is the account the server runs under after it opened its ports. Changing to it needs
+// a permission that installations from before v0.2.1 do not grant.
+func dnsUser() (name, group string) {
+	u, err := user.Lookup("dnsmasq")
+	if err == nil && netstate.Holds(unix.CAP_SETUID) && netstate.Holds(unix.CAP_SETGID) {
+		if g, err := user.LookupGroupId(u.Gid); err == nil { // Debian has no group of that name
+			return u.Username, g.Name
+		}
+	}
+	return "root", "root"
+}
+
+func served(r render.Resolved) []string {
+	var out []string
+	for _, n := range r.Nets {
+		if n.DHCP.Mode == config.ServiceBuiltin {
+			out = append(out, n.Link)
+		}
+	}
+	return out
+}
+
+func (d *dnsmasq) ensure(conf string, serves []string, dhcp, dns bool) error {
 	if d.alive() && d.conf == conf {
 		return nil
 	}
@@ -372,6 +426,7 @@ func (d *dnsmasq) ensure(conf string, dhcp, dns bool) error {
 	}
 	done := make(chan struct{})
 	go func() { _ = c.Wait(); close(done) }()
+	d.serves = serves
 	d.cmd, d.done, d.conf, d.dhcp, d.dns, d.out = c, done, conf, dhcp, dns, buf
 	// Configuration and port errors end the process within moments.
 	select {

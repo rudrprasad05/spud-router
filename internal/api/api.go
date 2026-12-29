@@ -13,16 +13,17 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/spud/router/internal/auth"
-	"github.com/spud/router/internal/config"
-	"github.com/spud/router/internal/devices"
-	"github.com/spud/router/internal/engine"
-	"github.com/spud/router/internal/events"
-	"github.com/spud/router/internal/monitor"
-	"github.com/spud/router/internal/netstate"
-	"github.com/spud/router/internal/usage"
-	"github.com/spud/router/internal/wan"
-	"github.com/spud/router/internal/webui"
+	"github.com/rudrprasad05/spud-router/internal/auth"
+	"github.com/rudrprasad05/spud-router/internal/config"
+	"github.com/rudrprasad05/spud-router/internal/devices"
+	"github.com/rudrprasad05/spud-router/internal/engine"
+	"github.com/rudrprasad05/spud-router/internal/events"
+	"github.com/rudrprasad05/spud-router/internal/listener"
+	"github.com/rudrprasad05/spud-router/internal/monitor"
+	"github.com/rudrprasad05/spud-router/internal/netstate"
+	"github.com/rudrprasad05/spud-router/internal/usage"
+	"github.com/rudrprasad05/spud-router/internal/wan"
+	"github.com/rudrprasad05/spud-router/internal/webui"
 )
 
 const cookie = "spudrouter_session"
@@ -38,7 +39,10 @@ type Server struct {
 	Hosts   []string // extra names the panel may be opened under
 	WAN     *wan.Manager
 	Usage   *usage.Store
+	Data    string // state directory
+	OnlyTLS bool   // send browsers from HTTP to HTTPS
 	scan    atomic.Bool
+	failed  failures
 }
 
 func reply(w http.ResponseWriter, code int, v any) {
@@ -64,8 +68,26 @@ func body(w http.ResponseWriter, r *http.Request, v any) bool {
 
 func (s *Server) Handler() http.Handler {
 	pub, prv := http.NewServeMux(), http.NewServeMux()
-	pub.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+	pub.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		if why := s.Engine.Health(); why != "" {
+			if !remote(r).IsLoopback() {
+				why = "not routing correctly; sign in to see why"
+			}
+			http.Error(w, why, http.StatusServiceUnavailable)
+			return
+		}
 		reply(w, 200, map[string]string{"status": "ok", "version": s.Version})
+	})
+	// The public half of the router's own certificate authority, to trust on phones and laptops.
+	pub.HandleFunc("GET /api/ca.crt", func(w http.ResponseWriter, _ *http.Request) {
+		b, ok := listener.Own(s.Data)
+		if !ok {
+			fail(w, 404, "This router uses a certificate of its owner.")
+			return
+		}
+		w.Header().Set("Content-Type", "application/x-x509-ca-cert")
+		w.Header().Set("Content-Disposition", `attachment; filename="spudrouter-ca.crt"`)
+		_, _ = w.Write(b)
 	})
 	pub.HandleFunc("GET /api/session", func(w http.ResponseWriter, r *http.Request) {
 		reply(w, 200, map[string]bool{"setup": s.Auth.SetupCode() != "", "signedIn": s.signedIn(r)})
@@ -73,18 +95,18 @@ func (s *Server) Handler() http.Handler {
 	pub.HandleFunc("POST /api/setup", func(w http.ResponseWriter, r *http.Request) {
 		var b struct{ Code, Password string }
 		if body(w, r, &b) {
-			t, err := s.Auth.Setup(strings.TrimSpace(b.Code), b.Password)
-			s.open(w, t, err)
+			t, err := s.Auth.Setup(remote(r).String(), strings.TrimSpace(b.Code), b.Password)
+			s.open(w, r, t, err)
 		}
 	})
 	pub.HandleFunc("POST /api/login", func(w http.ResponseWriter, r *http.Request) {
 		var b struct{ Password string }
 		if body(w, r, &b) {
-			t, err := s.Auth.Login(b.Password)
+			t, err := s.Auth.Login(remote(r).String(), b.Password)
 			if err != nil {
-				s.Log.Add("warning", "security", "Failed sign-in from "+remote(r).String())
+				s.failed.note(s.Log, remote(r).String())
 			}
-			s.open(w, t, err)
+			s.open(w, r, t, err)
 		}
 	})
 
@@ -98,8 +120,8 @@ func (s *Server) Handler() http.Handler {
 	prv.HandleFunc("POST /api/password", func(w http.ResponseWriter, r *http.Request) {
 		var b struct{ Current, Password string }
 		if body(w, r, &b) {
-			t, err := s.Auth.Change(b.Current, b.Password)
-			s.open(w, t, err)
+			t, err := s.Auth.Change(remote(r).String(), b.Current, b.Password)
+			s.open(w, r, t, err)
 		}
 	})
 	prv.HandleFunc("GET /api/status", s.status)
@@ -117,7 +139,10 @@ func (s *Server) Handler() http.Handler {
 	prv.HandleFunc("GET /api/events", func(w http.ResponseWriter, _ *http.Request) { reply(w, 200, s.Log.List()) })
 	prv.HandleFunc("GET /api/devices", func(w http.ResponseWriter, _ *http.Request) { reply(w, 200, s.Devices.List()) })
 	prv.HandleFunc("PATCH /api/devices/{id}", func(w http.ResponseWriter, r *http.Request) {
-		var b struct{ Name string }
+		var b struct {
+			Name   string
+			Single *bool
+		}
 		if !body(w, r, &b) {
 			return
 		}
@@ -126,7 +151,7 @@ func (s *Server) Handler() http.Handler {
 			fail(w, 400, "Use letters, digits, spaces and . _ ( ) ' - only, up to 40 characters.")
 			return
 		}
-		s.device(w, s.Devices.Update(r.PathValue("id"), b.Name))
+		s.device(w, s.Devices.Update(r.PathValue("id"), b.Name, b.Single))
 	})
 	prv.HandleFunc("DELETE /api/devices/{id}", func(w http.ResponseWriter, r *http.Request) {
 		s.device(w, s.Devices.Forget(r.PathValue("id")))
@@ -224,7 +249,7 @@ func (s *Server) device(w http.ResponseWriter, err error) {
 	}
 }
 
-func (s *Server) open(w http.ResponseWriter, token string, err error) {
+func (s *Server) open(w http.ResponseWriter, r *http.Request, t auth.Session, err error) {
 	if err != nil {
 		code := 401
 		if errors.Is(err, auth.ErrLocked) {
@@ -236,13 +261,14 @@ func (s *Server) open(w http.ResponseWriter, token string, err error) {
 		fail(w, code, strings.ToUpper(m[:1])+m[1:]+".")
 		return
 	}
-	http.SetCookie(w, &http.Cookie{Name: cookie, Value: token, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: 7 * 86400})
-	reply(w, 200, struct{}{})
+	http.SetCookie(w, &http.Cookie{Name: cookie, Value: t.Token, Path: "/", HttpOnly: true, Secure: r.TLS != nil,
+		SameSite: http.SameSiteStrictMode, MaxAge: 7 * 86400})
+	reply(w, 200, map[string]string{"key": t.Key})
 }
 
 func (s *Server) signedIn(r *http.Request) bool {
 	c, err := r.Cookie(cookie)
-	return err == nil && s.Auth.Valid(c.Value)
+	return err == nil && s.Auth.Valid(c.Value, r.Header.Get("X-Spudrouter-Key"))
 }
 
 func remote(r *http.Request) netip.Addr {
@@ -265,6 +291,10 @@ func (s *Server) guard(next http.Handler) http.Handler {
 			http.Error(w, "Open the panel by its IP address, or add this name to SPUDROUTER_HOSTS.", http.StatusMisdirectedRequest)
 			return
 		}
+		if s.OnlyTLS && r.TLS == nil && !remote(r).IsLoopback() {
+			http.Redirect(w, r, "https://"+r.Host+r.URL.RequestURI(), http.StatusTemporaryRedirect)
+			return
+		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			u, err := url.Parse(r.Header.Get("Origin"))
 			if r.Header.Get("X-Spudrouter") != "1" || err != nil || (r.Header.Get("Origin") != "" && u.Host != r.Host) {
@@ -274,35 +304,6 @@ func (s *Server) guard(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
-}
-
-func (s *Server) fromInternet(r *http.Request) bool {
-	la, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
-	if !ok {
-		return true
-	}
-	lp, _ := netip.ParseAddrPort(la.String())
-	local, rem := lp.Addr().Unmap(), remote(r)
-	if rem.IsLoopback() {
-		return false
-	}
-	ifs, err := netstate.List(s.Engine.Active())
-	if err != nil {
-		return true
-	}
-	home, wan := false, false
-	for _, i := range ifs {
-		if i.Role == config.RoleLAN {
-			home = true
-		}
-		if i.Role == config.RoleWAN {
-			for _, p := range i.Prefixes() {
-				wan = wan || p.Addr() == local || p.Contains(rem)
-			}
-		}
-	}
-	// With a single card there is no inside yet, and the panel must stay reachable to set one up.
-	return wan && home
 }
 
 func (s *Server) hostOK(host string) bool {
@@ -322,14 +323,14 @@ func (s *Server) hostOK(host string) bool {
 	return false
 }
 
-func (s *Server) status(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	used, limit, ok := netstate.Connections()
 	c := s.Engine.Active()
 	out := map[string]any{
 		"version": s.Version, "uptime": int(time.Since(s.Started).Seconds()), "mode": c.Mode,
 		"canManage": netstate.CanManage(), "forwarding": netstate.Forwarding(),
 		"engine": s.Engine.State(), "latency": s.Monitor.Latencies(), "now": time.Now().Unix(),
-		"connections": nil,
+		"connections": nil, "secure": r.TLS != nil, "update": s.update(),
 	}
 	if ok {
 		out["connections"] = map[string]int{"used": used, "limit": limit}

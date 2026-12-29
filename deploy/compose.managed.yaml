@@ -5,4 +5,5 @@ services:
     cap_add:
       - NET_ADMIN # firewall table, VLANs and addresses
       - NET_BIND_SERVICE # DNS and DHCP ports
-      - SETGID # dnsmasq drops its extra groups at start
+      - SETGID # dnsmasq opens its ports, then changes to an account
+      - SETUID # of its own without other rights

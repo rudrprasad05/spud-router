@@ -11,7 +11,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/spud/router/internal/config"
+	"github.com/rudrprasad05/spud-router/internal/config"
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 )
@@ -37,10 +37,18 @@ type Interface struct {
 	// Suggested is what the card looks like from its routes; Role is what is configured, else Suggested.
 	Suggested string `json:"suggested"`
 	Role      string `json:"role"`
+	Master    string `json:"master"` // the bond or bridge this card belongs to
+	Parent    string `json:"parent"` // the interface below a VLAN or macvlan
 }
 
 // Physical reports whether the interface is a card a person could assign a role to.
-func (i Interface) Physical() bool { return i.Kind == "ethernet" || i.Kind == "wifi" }
+func (i Interface) Physical() bool {
+	switch i.Kind {
+	case "ethernet", "wifi", "bond", "bridge":
+		return i.Master == ""
+	}
+	return false
+}
 
 func (i Interface) Prefixes() []netip.Prefix {
 	var out []netip.Prefix
@@ -66,7 +74,16 @@ func kind(l netlink.Link) string {
 		if n == "docker0" || strings.HasPrefix(n, "br-") {
 			return "container"
 		}
+		for _, p := range []string{"virbr", "lxcbr", "lxdbr", "incusbr", "podman", "cni"} {
+			if strings.HasPrefix(n, p) {
+				return "container"
+			}
+		}
 		return "bridge"
+	case "bond":
+		return "bond"
+	case "macvlan", "ipvlan":
+		return "macvlan"
 	case "veth":
 		// Real cards never use veth. Test namespaces do, and name them like cards.
 		if os.Getenv("SPUDROUTER_VETH_AS_CARD") == "1" {
@@ -113,6 +130,10 @@ func List(cfg config.Config) ([]Interface, error) {
 		}
 		gws[r.LinkIndex] = g
 	}
+	names := map[int]string{}
+	for _, l := range links {
+		names[l.Attrs().Index] = l.Attrs().Name
+	}
 	out := []Interface{}
 	for _, l := range links {
 		a := l.Attrs()
@@ -122,7 +143,15 @@ func List(cfg config.Config) ([]Interface, error) {
 		i := Interface{
 			Index: a.Index, Name: a.Name, MAC: a.HardwareAddr.String(), Kind: kind(l), MTU: a.MTU,
 			Up:        a.RawFlags&unix.IFF_LOWER_UP != 0 && a.RawFlags&unix.IFF_UP != 0,
-			Addresses: []string{},
+			Addresses: []string{}, Master: names[a.MasterIndex],
+		}
+		if a.ParentIndex != a.Index && i.Kind != "container" && i.Kind != "ethernet" {
+			i.Parent = names[a.ParentIndex]
+		}
+		// Some systems make up a new address for Wi-Fi on every start. The built-in one stays, so
+		// it names the card, unless the owner's settings already use the other one.
+		if p := a.PermHWAddr.String(); (i.Kind == "ethernet" || i.Kind == "wifi") && len(a.PermHWAddr) == 6 && cfg.Interfaces[i.MAC] == "" {
+			i.MAC = p
 		}
 		if a.Statistics != nil {
 			i.RxBytes, i.TxBytes = a.Statistics.RxBytes, a.Statistics.TxBytes
@@ -187,12 +216,15 @@ func PortInUse(port int) bool {
 
 // CanManage reports whether the process holds CAP_NET_ADMIN. Without it the kernel refuses
 // every change, so observe mode is enforced from outside this program.
-func CanManage() bool {
+func CanManage() bool { return Holds(unix.CAP_NET_ADMIN) }
+
+// Holds reports whether the process has a kernel capability.
+func Holds(capability int) bool {
 	b, _ := os.ReadFile("/proc/self/status")
 	for _, l := range strings.Split(string(b), "\n") {
 		if v, ok := strings.CutPrefix(l, "CapEff:"); ok {
 			n, _ := strconv.ParseUint(strings.TrimSpace(v), 16, 64)
-			return n&(1<<unix.CAP_NET_ADMIN) != 0
+			return n&(1<<capability) != 0
 		}
 	}
 	return false

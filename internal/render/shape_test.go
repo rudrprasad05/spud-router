@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/spud/router/internal/config"
+	"github.com/rudrprasad05/spud-router/internal/config"
 )
 
 // tc keeps a burst as time in a 32-bit field of 64 ns ticks. Older versions refuse more.

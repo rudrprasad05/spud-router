@@ -11,28 +11,49 @@ cd "$home"
 exec 9>"$home/.lock"
 flock -n 9 || { echo "another update is running"; exit 0; }
 work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
 say() { echo "spudrouter-update: $*"; }
 die() { say "$*" >&2; exit 1; }
+# Leaves a note for the panel. The text is always one of ours, so it needs no escaping.
+note() { # state, version, text
+  printf '{"state":"%s","version":"%s","text":"%s","at":%s}' "$1" "$2" "$3" "$(date +%s)" |
+    docker exec -i spudrouter sh -c 'cat >/data/update.json.new && mv /data/update.json.new /data/update.json' 2>/dev/null || true
+}
+bad() { note error "" "$1"; die "$1"; }
 
-get() { curl -fsSL --retry 3 --max-time 60 --max-filesize 65536 -o "$work/$1" "$base/$1"; }
-get manifest.txt || die "cannot download the release manifest"
-get manifest.txt.sig || die "cannot download the signature"
-base64 -d "$work/manifest.txt.sig" >"$work/sig" 2>/dev/null || die "the signature is damaged"
+get() { curl -fsSL --retry 3 --max-time 60 --max-filesize "${2:-65536}" -o "$work/$1" "$base/$1"; }
+get manifest.txt || bad "cannot download the release manifest"
+get manifest.txt.sig || bad "cannot download the signature"
+base64 -d "$work/manifest.txt.sig" >"$work/sig" 2>/dev/null || bad "the signature is damaged"
 openssl pkeyutl -verify -pubin -inkey "$home/release.pub" -rawin -in "$work/manifest.txt" -sigfile "$work/sig" >/dev/null 2>&1 ||
-  die "the signature does not match. Nothing was installed."
+  bad "the signature does not match. Nothing was installed."
 
 # Read as data, never sourced. Every value must have exactly the expected form.
 field() { sed -n "s/^$1=//p" "$work/manifest.txt" | head -n 1; }
-version="$(field version)" image="$(field image)" expires="$(field expires)"
+version="$(field version)" image="$(field image)" expires="$(field expires)" files="$(field files)"
 [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "unexpected version in the manifest"
 [[ "$image" =~ ^[a-z0-9./_-]+@sha256:[0-9a-f]{64}$ ]] || die "unexpected image in the manifest"
 [[ "$expires" =~ ^[0-9]+$ ]] || die "unexpected expiry in the manifest"
-[ "$(date +%s)" -lt "$expires" ] || die "the manifest has expired"
+[[ "$files" =~ ^[0-9a-f]{64}$ ]] || die "unexpected file list in the manifest"
+# Signed releases carry a date by which a newer one or a renewed signature is due. After it,
+# somebody may be holding back updates, so say it. A signed release still installs: refusing it
+# would only keep an older version running.
+stale=""; [ "$(date +%s)" -lt "$expires" ] || stale=1
 
 current="$(cat version 2>/dev/null || echo v0.0.0)"
-[ "$version" != "$current" ] || { say "$current is up to date"; exit 0; }
-[ "$(printf '%s\n' "$current" "$version" | sort -V | tail -n 1)" = "$version" ] || die "refusing to go back from $current to $version"
+if [ "$version" = "$current" ]; then
+  if [ -n "$stale" ]; then
+    note stale "$current" "There has been no signed release for a long time. Check the project page."
+    say "$current is the newest, but its signature is past its date. Check the project page."
+  else
+    note current "$current" ""
+    say "$current is up to date"
+  fi
+  exit 0
+fi
+[ "$(printf '%s\n' "$current" "$version" | sort -V | tail -n 1)" = "$version" ] || bad "refusing to go back from $current to $version"
 if [ "${1:-}" != --retry ] && grep -qxF "$version" failed 2>/dev/null; then
+  note held "$version" "It did not start correctly before, so it is held back."
   say "$version failed before and is held back. Use --retry to try again."
   exit 0
 fi
@@ -41,28 +62,65 @@ set_image() {
   { grep -v '^SPUDROUTER_IMAGE=' .env || true; echo "SPUDROUTER_IMAGE=$1"; } >"$home/.env.new"
   mv "$home/.env.new" "$home/.env"
 }
+running() { [ "$(docker exec spudrouter spudrouter version 2>/dev/null)" = "$1" ]; }
 healthy() { # version
   local end=$((SECONDS + wait_s))
   while [ $SECONDS -lt $end ]; do
     if [ "$(docker inspect -f '{{.State.Health.Status}}' spudrouter 2>/dev/null)" = healthy ] &&
-      [ "$(docker exec spudrouter spudrouter version 2>/dev/null)" = "$1" ]; then return 0; fi
+      running "$1"; then return 0; fi
     sleep 2
   done
   return 1
 }
 
 old="$(sed -n 's/^SPUDROUTER_IMAGE=//p' .env | head -n 1)"
+# A router that was already in trouble must be able to get the version that fixes it.
+sick=""
+[ -z "$old" ] || [ "$(docker inspect -f '{{.State.Health.Status}}' spudrouter 2>/dev/null)" != unhealthy ] || sick=1
 say "installing $version"
-docker pull -q "$image" >/dev/null || die "cannot download the image. $current keeps running."
+docker pull -q "$image" >/dev/null || bad "cannot download the image. $current keeps running."
+# The files beside the image belong to the same signed release. They change together, and go
+# back together. .env holds the owner's choices and is never replaced.
+units="${SPUDROUTER_UNITS:-/etc/systemd/system}"
+services() { # copy changed service files, only where the installer put them
+  local f changed=""
+  for f in spudrouter-update.service spudrouter-update.timer spudrouter-early.service; do
+    if [ -f "$units/$f" ] && [ -f "$home/$f" ] && ! cmp -s "$home/$f" "$units/$f"; then
+      install -m 0644 "$home/$f" "$units/$f"
+      changed=1
+    fi
+  done
+  [ -z "$changed" ] || systemctl daemon-reload 2>/dev/null || true
+}
+if [ "$(cat files 2>/dev/null)" != "$files" ]; then
+  get host.tar.gz 1000000 || bad "cannot download the files of $version. $current keeps running."
+  [ "$(sha256sum "$work/host.tar.gz" | cut -d' ' -f1)" = "$files" ] || bad "the files of $version do not match its signature. Nothing was installed."
+  mkdir "$work/old"
+  tar -tzf "$work/host.tar.gz" | while read -r f; do [ ! -f "$f" ] || cp -p "$f" "$work/old/"; done
+  tar -xzf "$work/host.tar.gz" -C "$home"
+  chmod 0755 spudrouter-update spudrouter-early
+  services
+fi
 set_image "$image"
 if docker compose up -d >/dev/null 2>&1 && healthy "$version"; then
   echo "$version" >version
+  echo "$files" >files
+  note updated "$version" ""
   say "now running $version"
+  exit 0
+fi
+if [ -n "$sick" ] && running "$version"; then
+  echo "$version" >version
+  echo "$files" >files
+  note updated "$version" "The router was not healthy before the update and still is not."
+  say "now running $version, but it is not healthy, like $current before it"
   exit 0
 fi
 echo "$version" >>failed
 [ -n "$old" ] || die "$version did not become healthy, and there is no earlier version"
 set_image "$old"
+[ ! -d "$work/old" ] || { cp -p "$work/old/"* "$home/"; services; }
 docker compose up -d >/dev/null 2>&1 || die "$version failed, and $current did not start again"
 healthy "$current" || die "$version failed. $current was started again but is not healthy."
+note failed "$version" "It did not become healthy. $current is running again."
 die "$version did not become healthy. $current is running again."

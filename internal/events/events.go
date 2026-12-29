@@ -53,6 +53,9 @@ func (l *Log) List() []Event {
 	return out
 }
 
+// SetAside renames a damaged file, so a fresh one can be written and the old one examined.
+func SetAside(path string) { _ = os.Rename(path, path+".damaged") }
+
 // WriteJSON replaces path atomically, so a power cut never leaves half a file.
 func WriteJSON(path string, v any) error {
 	b, err := json.MarshalIndent(v, "", "  ")

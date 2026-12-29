@@ -15,15 +15,16 @@ import (
 	"sync"
 	"time"
 
-	"github.com/spud/router/internal/events"
+	"github.com/rudrprasad05/spud-router/internal/events"
 )
 
 const (
-	iterations = 600_000
-	sessionTTL = 7 * 24 * time.Hour
-	maxFails   = 5
-	lockFor    = time.Minute
-	MinLength  = 10
+	iterations   = 600_000
+	sessionTTL   = 7 * 24 * time.Hour
+	maxFails     = 5
+	maxAddresses = 1024
+	lockFor      = time.Minute
+	MinLength    = 10
 )
 
 var (
@@ -45,9 +46,9 @@ type Auth struct {
 	dir      string
 	rec      *record
 	token    string
-	sessions map[[32]byte]time.Time
-	fails    int
-	until    time.Time
+	sessions map[[32]byte]session
+	tries    map[string]*tries // by address
+	hashing  sync.Mutex        // one password check at a time
 }
 
 func random() string {
@@ -57,11 +58,17 @@ func random() string {
 }
 
 func Open(dir string) (*Auth, error) {
-	a := &Auth{dir: dir, sessions: map[[32]byte]time.Time{}}
+	a := &Auth{dir: dir, sessions: map[[32]byte]session{}, tries: map[string]*tries{}}
 	b, err := os.ReadFile(filepath.Join(dir, "auth.json"))
 	if err == nil {
-		a.rec = &record{}
-		return a, json.Unmarshal(b, a.rec)
+		r := &record{}
+		if json.Unmarshal(b, r) == nil && r.Iter > 0 && r.Hash != "" {
+			a.rec = r
+			return a, nil
+		}
+		// Ask for a new password with a setup code, which only the owner of the host can read.
+		events.SetAside(filepath.Join(dir, "auth.json"))
+		err = os.ErrNotExist
 	}
 	if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
@@ -90,38 +97,74 @@ func derive(pw string, salt []byte, iter int) []byte {
 	return k
 }
 
-func (a *Auth) locked() bool { return time.Now().Before(a.until) }
+// tries counts failures of one address, so somebody guessing locks out only themselves.
+type tries struct {
+	n     int
+	until time.Time
+}
 
-func (a *Auth) fail() {
-	if a.fails++; a.fails >= maxFails {
-		a.fails, a.until = 0, time.Now().Add(lockFor)
+func (a *Auth) locked(from string) bool {
+	t := a.tries[from]
+	return t != nil && time.Now().Before(t.until)
+}
+
+func (a *Auth) fail(from string) {
+	if len(a.tries) >= maxAddresses {
+		now := time.Now()
+		for k, t := range a.tries {
+			if now.After(t.until) {
+				delete(a.tries, k)
+			}
+		}
+	}
+	t := a.tries[from]
+	if t == nil {
+		if len(a.tries) >= maxAddresses {
+			return // slowed down by the hash alone
+		}
+		t = &tries{}
+		a.tries[from] = t
+	}
+	t.n++
+	if t.n >= maxFails {
+		t.n, t.until = 0, time.Now().Add(lockFor)
 	}
 }
 
-func (a *Auth) session() string {
-	t := random()
-	a.sessions[sha256.Sum256([]byte(t))] = time.Now().Add(sessionTTL)
-	return t
+// Session is what a browser needs to stay signed in. The token travels in a cookie, which
+// browsers also send to other programs on the same address. The key is kept by the panel's own
+// pages, so a program that only sees the cookie cannot use it.
+type Session struct{ Token, Key string }
+
+type session struct {
+	key  [32]byte
+	ends time.Time
 }
 
-func (a *Auth) Setup(token, pw string) (string, error) {
+func (a *Auth) open() Session {
+	s := Session{random(), random()}
+	a.sessions[sha256.Sum256([]byte(s.Token))] = session{sha256.Sum256([]byte(s.Key)), time.Now().Add(sessionTTL)}
+	return s
+}
+
+func (a *Auth) Setup(from, token, pw string) (Session, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.rec != nil {
-		return "", ErrSetup
+		return Session{}, ErrSetup
 	}
-	if a.locked() {
-		return "", ErrLocked
+	if a.locked(from) {
+		return Session{}, ErrLocked
 	}
 	if subtle.ConstantTimeCompare([]byte(token), []byte(a.token)) != 1 {
-		a.fail()
-		return "", ErrToken
+		a.fail(from)
+		return Session{}, ErrToken
 	}
 	if err := a.set(pw); err != nil {
-		return "", err
+		return Session{}, err
 	}
 	_ = os.Remove(filepath.Join(a.dir, "setup-code"))
-	return a.session(), nil
+	return a.open(), nil
 }
 
 func (a *Auth) set(pw string) error {
@@ -138,56 +181,67 @@ func (a *Auth) set(pw string) error {
 	return nil
 }
 
-func (a *Auth) check(pw string) error {
-	if a.locked() {
+// check hashes outside the main lock: a guesser must not slow down people who are signed in.
+func (a *Auth) check(from, pw string) error {
+	a.hashing.Lock()
+	defer a.hashing.Unlock()
+	a.mu.Lock()
+	rec, locked := a.rec, a.locked(from)
+	a.mu.Unlock()
+	if locked {
 		return ErrLocked
 	}
-	if a.rec == nil {
+	if rec == nil {
 		return ErrWrong
 	}
-	salt, _ := hex.DecodeString(a.rec.Salt)
-	if subtle.ConstantTimeCompare([]byte(hex.EncodeToString(derive(pw, salt, a.rec.Iter))), []byte(a.rec.Hash)) != 1 {
-		a.fail()
+	salt, _ := hex.DecodeString(rec.Salt)
+	ok := subtle.ConstantTimeCompare([]byte(hex.EncodeToString(derive(pw, salt, rec.Iter))), []byte(rec.Hash)) == 1
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if !ok {
+		a.fail(from)
 		return ErrWrong
 	}
-	a.fails = 0
+	delete(a.tries, from)
 	return nil
 }
 
-func (a *Auth) Login(pw string) (string, error) {
+func (a *Auth) Login(from, pw string) (Session, error) {
+	if err := a.check(from, pw); err != nil {
+		return Session{}, err
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if err := a.check(pw); err != nil {
-		return "", err
-	}
-	return a.session(), nil
+	return a.open(), nil
 }
 
 // Change replaces the password and signs out every session, then opens a new one.
-func (a *Auth) Change(old, pw string) (string, error) {
+func (a *Auth) Change(from, old, pw string) (Session, error) {
+	if err := a.check(from, old); err != nil {
+		return Session{}, err
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if err := a.check(old); err != nil {
-		return "", err
-	}
 	if err := a.set(pw); err != nil {
-		return "", err
+		return Session{}, err
 	}
-	a.sessions = map[[32]byte]time.Time{}
-	return a.session(), nil
+	a.sessions = map[[32]byte]session{}
+	return a.open(), nil
 }
 
-func (a *Auth) Valid(t string) bool {
+// Valid needs both halves of a session.
+func (a *Auth) Valid(token, key string) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	now := time.Now()
-	for k, exp := range a.sessions {
-		if now.After(exp) {
+	for k, s := range a.sessions {
+		if now.After(s.ends) {
 			delete(a.sessions, k)
 		}
 	}
-	_, ok := a.sessions[sha256.Sum256([]byte(t))]
-	return ok
+	s, ok := a.sessions[sha256.Sum256([]byte(token))]
+	k := sha256.Sum256([]byte(key))
+	return ok && subtle.ConstantTimeCompare(s.key[:], k[:]) == 1
 }
 
 func (a *Auth) Logout(t string) {

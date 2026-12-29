@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -15,16 +16,18 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/spud/router/internal/api"
-	"github.com/spud/router/internal/auth"
-	"github.com/spud/router/internal/config"
-	"github.com/spud/router/internal/devices"
-	"github.com/spud/router/internal/engine"
-	"github.com/spud/router/internal/events"
-	"github.com/spud/router/internal/monitor"
-	"github.com/spud/router/internal/netstate"
-	"github.com/spud/router/internal/usage"
-	"github.com/spud/router/internal/wan"
+	"github.com/rudrprasad05/spud-router/internal/api"
+	"github.com/rudrprasad05/spud-router/internal/auth"
+	"github.com/rudrprasad05/spud-router/internal/config"
+	"github.com/rudrprasad05/spud-router/internal/devices"
+	"github.com/rudrprasad05/spud-router/internal/engine"
+	"github.com/rudrprasad05/spud-router/internal/events"
+	"github.com/rudrprasad05/spud-router/internal/listener"
+	"github.com/rudrprasad05/spud-router/internal/monitor"
+	"github.com/rudrprasad05/spud-router/internal/netstate"
+	"github.com/rudrprasad05/spud-router/internal/usage"
+	"github.com/rudrprasad05/spud-router/internal/wan"
+	"golang.org/x/sys/unix"
 )
 
 var version = "dev"
@@ -51,7 +54,7 @@ func main() {
 	case "health":
 		err = health(*listen)
 	case "release":
-		if err = release(*listen, *data); err == nil {
+		if err = release(*data); err == nil {
 			fmt.Println("Back in observe mode. Nothing of spudrouter is left in the host's network.")
 		}
 	case "reset-password":
@@ -66,10 +69,25 @@ func main() {
 	}
 }
 
-func release(listen, data string) error {
-	if health(listen) == nil {
+// lock makes sure that only one process at a time changes the host for this state directory.
+func lock(data string) (func(), error) {
+	f, err := os.OpenFile(filepath.Join(data, ".lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return func() { f.Close() }, nil
+}
+
+func release(data string) error {
+	unlock, err := lock(data)
+	if err != nil {
 		return errors.New("spudrouter is running; stop its container first, or switch to observe mode in the panel")
 	}
+	defer unlock()
 	eng, err := engine.Open(data, events.Open(data))
 	if err != nil {
 		return err
@@ -89,7 +107,8 @@ func health(listen string) error {
 	}
 	defer r.Body.Close()
 	if r.StatusCode != 200 {
-		return fmt.Errorf("health: %s", r.Status)
+		why, _ := io.ReadAll(io.LimitReader(r.Body, 500))
+		return errors.New(strings.TrimSpace(string(why)))
 	}
 	return nil
 }
@@ -98,6 +117,11 @@ func serve(listen, data string) error {
 	if err := os.MkdirAll(data, 0o700); err != nil {
 		return err
 	}
+	unlock, err := lock(data)
+	if err != nil {
+		return fmt.Errorf("another spudrouter already uses %s: %w", data, err)
+	}
+	defer unlock()
 	ev := events.Open(data)
 	a, err := auth.Open(data)
 	if err != nil {
@@ -136,15 +160,23 @@ func serve(listen, data string) error {
 			hosts = append(hosts, h)
 		}
 	}
-	s := &api.Server{Version: version, Started: time.Now(), Engine: eng, Devices: reg, Monitor: mon, Auth: a, Log: ev, Hosts: hosts, WAN: links, Usage: use}
-	srv := &http.Server{Addr: listen, Handler: s.Handler(), ReadHeaderTimeout: 5 * time.Second,
+	s := &api.Server{Version: version, Started: time.Now(), Engine: eng, Devices: reg, Monitor: mon, Auth: a, Log: ev, Hosts: hosts, WAN: links, Usage: use, Data: data, OnlyTLS: env("SPUDROUTER_HTTPS", "") == "require"}
+	srv := &http.Server{Addr: listen, Handler: s.Handler(), ConnContext: listener.Context, ErrorLog: log.New(io.Discard, "", 0), ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout: 15 * time.Second, IdleTimeout: time.Minute, MaxHeaderBytes: 16 << 10}
 	if c := a.SetupCode(); c != "" {
 		log.Printf("Setup code: %s", c)
 	}
 	log.Printf("spudrouter %s, panel on %s, mode %s", version, listen, eng.Active().Mode)
 	errc := make(chan error, 1)
-	go func() { errc <- srv.ListenAndServe() }()
+	tlsConf, err := listener.Certificates(data, hosts)
+	if err != nil {
+		return err
+	}
+	ln, err := listener.Listen(listen, tlsConf)
+	if err != nil {
+		return err
+	}
+	go func() { errc <- srv.Serve(ln) }()
 	select {
 	case err = <-errc:
 	case <-ctx.Done():
@@ -214,9 +246,9 @@ func watch(ctx context.Context, eng *engine.Engine, reg *devices.Registry, mon *
 			links.Kick()
 		}
 		if changed || n%8 == 0 {
-			eng.Reconcile()
+			eng.Reconcile(changed)
 		}
-		if n%150 == 0 {
+		if n%30 == 0 {
 			if err := errors.Join(reg.Save(), use.Save()); err != nil {
 				log.Printf("save: %v", err)
 			}

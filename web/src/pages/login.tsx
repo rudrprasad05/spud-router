@@ -5,7 +5,7 @@ import { Brand } from "@/components/kana/brand";
 import { TextField } from "@/components/field";
 import { Button } from "@/components/ui/button";
 import { ErrorBanner } from "@/components/kana/page";
-import { api, useSession } from "@/lib/api";
+import { signIn, useSession } from "@/lib/api";
 
 export function LoginPage() {
   const session = useSession();
@@ -24,8 +24,7 @@ export function LoginPage() {
     setBusy(true);
     setError("");
     try {
-      await api(
-        "POST",
+      await signIn(
         setup ? "setup" : "login",
         setup ? { code, password } : { password },
       );

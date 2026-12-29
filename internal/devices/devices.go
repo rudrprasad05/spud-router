@@ -15,11 +15,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/spud/router/internal/config"
-	"github.com/spud/router/internal/events"
-	"github.com/spud/router/internal/monitor"
-	"github.com/spud/router/internal/netstate"
-	"github.com/spud/router/internal/oui"
+	"github.com/rudrprasad05/spud-router/internal/config"
+	"github.com/rudrprasad05/spud-router/internal/events"
+	"github.com/rudrprasad05/spud-router/internal/monitor"
+	"github.com/rudrprasad05/spud-router/internal/netstate"
+	"github.com/rudrprasad05/spud-router/internal/oui"
 	"github.com/vishvananda/netlink"
 )
 
@@ -29,6 +29,9 @@ const (
 	// A card holding this many addresses is a Wi-Fi repeater hiding the devices behind it.
 	repeaterAt = 3
 	maxDevices = 4096
+	// After this long with fewer addresses it was no repeater, only a device that changed them.
+	repeaterFor = 24 * time.Hour
+	forgetAfter = 90 * 24 * time.Hour // devices without a name
 )
 
 type Device struct {
@@ -41,7 +44,9 @@ type Device struct {
 	Interface  string   `json:"interface"`
 	Randomized bool     `json:"randomized"`
 	Repeater   bool     `json:"repeater"`
-	Via        string   `json:"via"` // MAC of the repeater in front of it
+	RepeaterAt int64    `json:"repeaterAt"` // when it last held several addresses
+	Single     bool     `json:"single"`     // the owner says: one device with many addresses
+	Via        string   `json:"via"`        // MAC of the repeater in front of it
 	FirstSeen  int64    `json:"firstSeen"`
 	LastSeen   int64    `json:"lastSeen"`
 	Known      bool     `json:"known"` // acknowledged by the owner
@@ -83,7 +88,10 @@ func Open(dir string, log *events.Log) (*Registry, error) {
 	}
 	var l []*Device
 	if err := json.Unmarshal(b, &l); err != nil {
-		return nil, err
+		// Losing names is bad, but no reason to leave the house without internet.
+		events.SetAside(r.path)
+		log.Add("error", "device", "The device list was damaged and starts empty. The old file is kept beside it.")
+		return r, nil
 	}
 	for _, d := range l {
 		r.m[d.ID] = d
@@ -116,11 +124,11 @@ func watched(ifs []netstate.Interface, c config.Config) map[int]netstate.Interfa
 	}
 	for _, i := range ifs {
 		switch i.Kind {
-		case "ethernet", "wifi":
+		case "ethernet", "wifi", "bond", "bridge":
 			if i.Role == config.RoleLAN {
 				out[i.Index] = i
 			}
-		case "vlan", "bridge":
+		case "vlan":
 			// Shares its parent's hardware address, so it shares the role.
 			if r := role[i.MAC]; r != config.RoleWAN && r != config.RoleIgnore && len(i.Addresses) > 0 {
 				out[i.Index] = i
@@ -199,13 +207,26 @@ func (r *Registry) merge(ns []neighbor, leases map[string]string, now time.Time)
 	for _, n := range ns {
 		id, via := n.mac, ""
 		rep := count[n.mac] >= repeaterAt
-		if d := r.m[n.mac]; d != nil && d.Repeater {
-			rep = true // stays one while its clients come and go
+		if d := r.m[n.mac]; d != nil {
+			// Stays one for a day while its clients come and go.
+			if rep {
+				d.RepeaterAt = now.Unix()
+			}
+			if d.Repeater && d.RepeaterAt == 0 {
+				d.RepeaterAt = now.Unix()
+			}
+			rep = !d.Single && (rep || d.Repeater && now.Sub(time.Unix(d.RepeaterAt, 0)) < repeaterFor)
+			if d.Repeater && !rep {
+				r.single(d)
+			}
 		}
 		if rep {
 			// Which of the addresses is the repeater itself cannot be known, so each is a device.
 			if d := r.device(n.mac, n, now); d != nil {
 				d.Repeater = true
+				if count[n.mac] >= repeaterAt {
+					d.RepeaterAt = now.Unix()
+				}
 				if n.confirmed {
 					d.LastSeen = now.Unix()
 				}
@@ -239,12 +260,52 @@ func (r *Registry) merge(ns []neighbor, leases map[string]string, now time.Time)
 	if len(ns) > 0 {
 		r.quiet = false
 	}
+	for id, d := range r.m {
+		if d.Name == "" && now.Sub(time.Unix(max(d.LastSeen, d.FirstSeen), 0)) > forgetAfter {
+			delete(r.m, id)
+		}
+	}
+	for ip, t := range r.probed {
+		if now.Sub(t) > time.Hour {
+			delete(r.probed, ip)
+		}
+	}
+	for ip, l := range r.names {
+		if now.Sub(l.at) > 24*time.Hour {
+			delete(r.names, ip)
+		}
+	}
+}
+
+// single turns a supposed repeater back into one device.
+func (r *Registry) single(d *Device) {
+	d.Repeater = false
+	for id, o := range r.m {
+		if o.Via == d.MAC && o.Name == "" {
+			delete(r.m, id)
+		}
+	}
+}
+
+// evict makes room by dropping the device that was away longest, never one with a name.
+func (r *Registry) evict(now time.Time) bool {
+	var old *Device
+	for _, d := range r.m {
+		if d.Name == "" && (old == nil || d.LastSeen < old.LastSeen) {
+			old = d
+		}
+	}
+	if old == nil || now.Sub(time.Unix(old.LastSeen, 0)) < onlineFor {
+		return false
+	}
+	delete(r.m, old.ID)
+	return true
 }
 
 func (r *Registry) device(id string, n neighbor, now time.Time) *Device {
 	d := r.m[id]
 	if d == nil {
-		if len(r.m) >= maxDevices {
+		if len(r.m) >= maxDevices && !r.evict(now) {
 			return nil
 		}
 		d = &Device{ID: id, MAC: n.mac, IPs: []string{}, FirstSeen: now.Unix(), Interface: n.iface, Known: r.quiet,
@@ -342,10 +403,12 @@ func (r *Registry) Count(up, down map[monitor.Flow]uint64, now time.Time) []Move
 			}
 		}
 	}
+	last := make(map[string]uint64, len(up)+len(down))
+	defer func() { r.last = last }() // addresses that went quiet are forgotten here as well
 	delta := func(dir string, f monitor.Flow, v uint64) uint64 {
 		k := dir + f.Card + " " + f.IP
 		old, ok := r.last[k]
-		r.last[k] = v
+		last[k] = v
 		if first {
 			return 0
 		}
@@ -386,14 +449,25 @@ func (r *Registry) Count(up, down map[monitor.Flow]uint64, now time.Time) []Move
 	return out
 }
 
-// Addresses returns the current addresses of one device.
+// Addresses returns the current addresses of one device. For a repeater these are the
+// addresses of everything behind it, so a limit set earlier keeps working.
 func (r *Registry) Addresses(id string) []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if d := r.m[id]; d != nil {
-		return append([]string{}, d.IPs...)
+	d := r.m[id]
+	if d == nil {
+		return nil
 	}
-	return nil
+	out := append([]string{}, d.IPs...)
+	if d.Repeater {
+		for _, o := range r.m {
+			if o.Via == d.MAC {
+				out = append(out, o.IPs...)
+			}
+		}
+		sort.Strings(out)
+	}
+	return out
 }
 
 // Names returns the names the owner gave.
@@ -431,7 +505,7 @@ func (r *Registry) List() []Device {
 var ErrUnknown = errors.New("no such device")
 
 // Update sets the owner's name for a device and marks it as known.
-func (r *Registry) Update(id, name string) error {
+func (r *Registry) Update(id, name string, single *bool) error {
 	r.mu.Lock()
 	d := r.m[id]
 	if d == nil {
@@ -439,6 +513,11 @@ func (r *Registry) Update(id, name string) error {
 		return ErrUnknown
 	}
 	d.Name, d.Known = name, true
+	if single != nil {
+		if d.Single = *single; d.Single && d.Repeater {
+			r.single(d)
+		}
+	}
 	r.mu.Unlock()
 	return r.Save()
 }

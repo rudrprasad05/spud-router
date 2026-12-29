@@ -1,0 +1,8 @@
+#!/bin/sh
+# Loads the last confirmed firewall while the host starts, before Docker and the router do.
+# Until then a rebooting router would forward traffic unfiltered. Never stops the start.
+rules="${SPUDROUTER_VOLUME:-/var/lib/docker/volumes/spudrouter_data/_data}/early.nft"
+[ -f "$rules" ] || exit 0
+command -v nft >/dev/null || { echo "nft is not installed on the host, so there is no firewall until Docker runs" >&2; exit 0; }
+nft -f "$rules" || echo "the host's nft does not accept the saved rules" >&2
+exit 0

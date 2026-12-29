@@ -6,8 +6,8 @@ import (
 	"net"
 	"syscall"
 
-	"github.com/spud/router/internal/netstate"
-	"github.com/spud/router/internal/render"
+	"github.com/rudrprasad05/spud-router/internal/netstate"
+	"github.com/rudrprasad05/spud-router/internal/render"
 	"github.com/vishvananda/netlink"
 	"golang.org/x/sys/unix"
 )

@@ -1,0 +1,15 @@
+[Unit]
+Description=Load the spudrouter firewall before the network starts
+DefaultDependencies=no
+RequiresMountsFor=/var/lib/docker/volumes /opt/spudrouter
+After=local-fs.target nftables.service
+Before=network-pre.target docker.service
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/opt/spudrouter/spudrouter-early
+
+[Install]
+WantedBy=multi-user.target

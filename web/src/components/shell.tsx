@@ -180,6 +180,27 @@ function ConfirmBanner() {
   );
 }
 
+/** The updater runs on the host, where nobody looks. Say here when it cannot do its job. */
+function UpdateBanner() {
+  const u = useStatus().data?.update;
+  if (!u || u.state === "current" || (u.state === "updated" && !u.text))
+    return null;
+  return (
+    <div role="status" className={cn(banner, "bg-warning-soft text-warning")}>
+      <span className="min-w-0 flex-1">
+        {u.state === "error"
+          ? `The last update check failed: ${u.text}`
+          : `${u.version}: ${u.text}`}
+      </span>
+      {u.state === "held" || u.state === "failed" ? (
+        <span className="figures text-xs">
+          sudo /opt/spudrouter/spudrouter-update --retry
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
 function DraftBanner({ onReview }: { onReview: () => void }) {
   const { dirty, discard } = useDraft();
   const pending = useStatus().data?.engine.pendingDeadline;
@@ -267,7 +288,8 @@ function Review({
           <SheetTitle>Review changes</SheetTitle>
           <SheetDescription>
             Checked against the router as it is now. After you apply, you have
-            60 seconds to keep the change.
+            60 seconds to keep the change, or five minutes if the router's
+            address changes.
           </SheetDescription>
         </SheetHeader>
         <div className="flex flex-col gap-4 px-5">
@@ -402,6 +424,7 @@ function Frame() {
               The configuration is not fully active: {status.data.engine.error}
             </div>
           ) : null}
+          <UpdateBanner />
           <ConfirmBanner />
           <DraftBanner onReview={() => setReview(true)} />
         </div>

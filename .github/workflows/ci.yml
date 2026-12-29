@@ -10,9 +10,15 @@ permissions:
 
 jobs:
   check:
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm] # a Raspberry Pi runs the second kind
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.26.x"
@@ -45,6 +51,14 @@ jobs:
         run: |
           docker build -t spudrouter:dev .
           scripts/test-image.sh
+      - name: Update from the newest release keeps everything
+        run: |
+          curl -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/manifest.txt" -o /tmp/manifest
+          OLD="$(sed -n 's/^image=//p' /tmp/manifest)" scripts/test-image.sh
+      - name: Known vulnerabilities in the image
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock:ro TRIVY \
+            image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --quiet spudrouter:dev
       - name: Image starts healthy in both modes
         run: |
           docker build -t spudrouter:ci .

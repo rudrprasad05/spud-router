@@ -9,7 +9,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/spud/router/internal/render"
+	"github.com/rudrprasad05/spud-router/internal/render"
 	"github.com/vishvananda/netlink"
 )
 

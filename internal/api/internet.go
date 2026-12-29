@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/spud/router/internal/config"
-	"github.com/spud/router/internal/wan"
+	"github.com/rudrprasad05/spud-router/internal/config"
+	"github.com/rudrprasad05/spud-router/internal/wan"
 )
 
 const backupFormat = "spudrouter-backup"
@@ -111,7 +111,7 @@ func (s *Server) internet(mux *http.ServeMux) {
 		}
 		for id, n := range b.Names {
 			if config.ValidLabel(n) {
-				_ = s.Devices.Update(id, n) // devices that were never seen here are skipped
+				_ = s.Devices.Update(id, n, nil) // devices that were never seen here are skipped
 			}
 		}
 		reply(w, 200, b.Config)

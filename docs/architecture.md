@@ -40,13 +40,14 @@ and DNS pause for those seconds.
 1. **Own little, and know what.** One table, `inet spudrouter`. Added VLANs, addresses, routes and queues are recorded in `owned.json` before they are created. Leaving managed mode removes exactly those. An address the host already had is used, not owned.
 2. **Never trust a guess.** Suggested roles are shown in the panel. The firewall uses only roles the owner chose.
 3. **Filter before connect.** Rules load before a new network gets its address.
-4. **Every change can fail.** Apply, then confirm within 60 seconds. `pending.json` makes this hold across crashes.
-5. **Repair drift.** Every 16 seconds, and when a card changes, it restores a flushed table, a lost address or a stopped DHCP server.
+4. **Every change can fail.** Apply, then confirm within 60 seconds, or five minutes when the router's own address changes. The old address works until then. `pending.json` makes this hold across crashes.
+5. **Repair drift.** Every 16 seconds, and when a card changes, it compares the whole ruleset, routes, addresses and queues with what it set, and puts back what differs. A failed repair is tried again, and until it works the health check fails.
 6. **Validate, then render.** No text reaches nftables or dnsmasq unless it matches a strict pattern.
 
 The one exception to rule 1: when Docker's own forward chain drops by default, accept rules marked
 with the comment `spudrouter` go into `DOCKER-USER`, because an accept in one table cannot override
-a drop in another.
+a drop in another. They only cover traffic between home networks, the internet and tunnels. Docker
+keeps deciding what reaches its containers.
 
 ## Internet connections
 
@@ -60,15 +61,15 @@ routing rules (priorities 5190 to 5201, 20000 and 20001) that point to its own t
 
 Without the rules the host routes as before, which is what happens in observe mode.
 
-- **Working?** Two ping rounds without an answer (every 3 s on the connection in use, every 9 s on the others) lead to a small web request. Only if that fails too, the connection counts as down. It must work five rounds in a row to be used again. A provider's login page does not count as internet.
-- **Fast enough?** Checked only if you set a minimum speed. Normal traffic above the minimum is proof enough. Without such proof for 30 minutes, or when the connection looks bad, a small download measures it. Two slow results in a row are needed.
+- **Working?** Two ping rounds without an answer (every 3 s on the connection in use, every 9 s on the others) lead to a small web request. Only if that fails too, the connection counts as down. It must work five rounds in a row to be used again. A provider's login page, seen twice in a row on every test page, does not count as internet. A connection that fails again within six hours waits longer each time before it is used again: one minute, then two, up to 30.
+- **Fast enough?** Checked only if you set a minimum speed. Normal traffic above the minimum is proof enough. Without such proof for 30 minutes, or when the connection looks bad, a small download measures it. Two slow results in a row are needed. A test uses at most 10 MB, and all tests of a connection at most 200 MB a day.
 - **Data plan used up?** Then it is the last choice, or no choice at all, as you set.
 - **If nothing qualifies**, the best connection that is plugged in stays in use.
 - Connections that are open during a switch break and start again, because the public address changes.
 
 The checks contact 1.1.1.1 and 9.9.9.9 (ping), 1.1.1.1 and 8.8.8.8 (names), `gstatic.com` and `cloudflare.com` (web), and
 `speed.cloudflare.com` (speed). `SPUDROUTER_PING`, `SPUDROUTER_CHECK`, `SPUDROUTER_SPEED_DOWN` and
-`SPUDROUTER_SPEED_UP` change that.
+`SPUDROUTER_SPEED_UP` in `/opt/spudrouter/.env` change that. `off` turns pings or web checks off.
 
 ## Speed limits
 
@@ -83,6 +84,7 @@ queues is refused in the plan, never taken over. Traffic inside the home does no
 - **A quota or limit tool:** its nftables table keeps working beside ours, but its `tc` queues do not. Stop it before you set speed limits here.
 - **Technitium or Pi-hole:** choose "Another server" for DNS and DHCP. Reservations must then be made there too.
 - Old hand-made accept rules in `DOCKER-USER` do no harm: spudrouter's own drops still apply.
+- **A VPN that takes all traffic of the host:** taking over is refused if its routing rules would be bypassed.
 
 ## Moving an existing router over
 
@@ -91,21 +93,46 @@ queues is refused in the plan, never taken over. Traffic inside the home does no
 3. Reinstall with `--managed`, take over, and test from a home device before confirming. If a service on the router must be reachable from the internet side, open its port first.
 4. Later, and separately, move DHCP: stop the old server, then switch to built-in. Lower the old lease time a day before.
 
-## Limits of v0.2
+## Who may talk to what
 
-- IPv4 only. IPv6 from the internet side to home networks is dropped, not routed.
-- The panel uses plain HTTP. It refuses the internet side and unknown host names.
-- Traffic charts are kept in memory: 10 minutes in detail, 24 hours by minute. Data totals are kept on disk.
-- Up to a minute of data totals can be lost in a power cut.
+Everything is dropped unless a rule allows it.
+
+| From | To the router | To the internet | To home networks | To containers |
+| --- | --- | --- | --- | --- |
+| Home (full access) | yes | yes | yes | published ports |
+| Guests | DHCP, DNS, ping | yes, but no private addresses behind the provider | only the DNS server that DHCP names | only as DNS server |
+| Cameras (isolated) | DHCP, DNS, ping | no | only the DNS server that DHCP names | only as DNS server |
+| Internet | ping, open ports | | port forwards | published ports |
+| Containers, VPN into the house | yes | yes | yes | Docker decides |
+| A card without a role | like the internet | no | no | published ports |
+
+If you replace a home card with another one, the new card has no role yet and the panel is closed to
+it. Open the panel through Tailscale, or run `spudrouter release` as the README shows, and set the role.
+
+A VPN that carries the host's default route counts as internet, not as home.
+
+The panel decides by the interface a connection arrives through, for IPv4 and IPv6, in both modes.
+Before anything is set up, a machine with one card also accepts its own private network.
+
+## Signing in
+
+A session has two halves. The cookie alone is not enough, because browsers send it to every program
+on the same address, whatever the port. The other half stays in the storage of the panel's own port.
+Five wrong passwords lock out that address for a minute, not everybody.
+
+HTTPS works on the same port. The router signs its own certificate with an authority that is limited
+to private addresses and local names. To use your own, put `cert.pem` and `key.pem` in `tls` inside
+the data volume. `SPUDROUTER_HTTPS=require` in `/opt/spudrouter/.env` turns plain HTTP off.
+
+## While the host starts
+
+`spudrouter-early.service` loads the last ruleset before the network and Docker start, so the router
+never forwards unfiltered. It needs `nft` on the host and does nothing without it.
+
+## Limits
+
+- IPv4 only. IPv6 is not routed.
+- Traffic charts are kept in memory: 10 minutes in detail, 24 hours by minute. Data totals are written to disk every minute, so a power cut can lose that much.
 - One connection is used at a time. Load is not spread over several.
 - `ip_forward` must be on. Docker does this on the host by default. With several connections, `rp_filter` must be 0 or 2. The panel warns otherwise.
-
-## Next, in this order
-
-1. **WireGuard** for access from outside, with QR codes.
-2. **DNS filtering** per network.
-3. **HTTPS** for the panel.
-4. **IPv6** with prefix delegation.
-5. **Wi-Fi access point** (`hostapd`).
-6. **A second router** as standby.
-7. **OS image for dedicated machines.** The container stays the main product. The same binary on a minimal, read-only Debian or Alpine image with two system partitions, for updates that can go back. The program must then own what the host does today: DHCP client, PPPoE, Wi-Fi, time and kernel settings. Keep those behind the engine, so the container and the OS stay one codebase.
+- Not tested on real hardware beyond one Raspberry Pi 5.

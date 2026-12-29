@@ -12,13 +12,13 @@ import (
 	"sync"
 	"time"
 
-	"github.com/spud/router/internal/config"
-	"github.com/spud/router/internal/engine"
-	"github.com/spud/router/internal/events"
-	"github.com/spud/router/internal/monitor"
-	"github.com/spud/router/internal/netstate"
-	"github.com/spud/router/internal/render"
-	"github.com/spud/router/internal/usage"
+	"github.com/rudrprasad05/spud-router/internal/config"
+	"github.com/rudrprasad05/spud-router/internal/engine"
+	"github.com/rudrprasad05/spud-router/internal/events"
+	"github.com/rudrprasad05/spud-router/internal/monitor"
+	"github.com/rudrprasad05/spud-router/internal/netstate"
+	"github.com/rudrprasad05/spud-router/internal/render"
+	"github.com/rudrprasad05/spud-router/internal/usage"
 )
 
 const (
@@ -34,6 +34,13 @@ const (
 	speedWorried = 2 * time.Minute  // when the line looks bad
 	speedSlow    = 10 * time.Minute // while it is known to be slow
 	speedConfirm = 15 * time.Second // one bad result may be chance
+	speedMax     = 10_000_000       // bytes one automatic test may use
+	speedDaily   = 200_000_000      // bytes all automatic tests of a line may use in a day
+
+	portalAfter = 2 // answers from the provider in a row
+	holdStep    = time.Minute
+	holdMax     = 30 * time.Minute
+	forgetAfter = 6 * time.Hour // failures older than this no longer count
 )
 
 // Status is one internet connection as the panel shows it. Speeds are in kbit/s.
@@ -63,12 +70,18 @@ type link struct {
 	good     int
 	bad      int
 	webBad   int
+	portal   int
+	downs    []time.Time // recent failures
+	held     time.Time   // not used again before this moment, if another line works
 	nextPing time.Time
 	nextWeb  time.Time
 
 	slow      bool
 	strikes   int // results that disagree with slow
 	nextSpeed time.Time
+	slowRuns  int // tests in a row that found it slow
+	day       int // day of the year that spent counts for
+	spent     int64
 	proven    time.Time // last time the minimum speed was seen
 	down, up  int
 	tested    time.Time
@@ -190,11 +203,17 @@ func (m *Manager) round(ctx context.Context) {
 		}
 		l := m.links[k.WAN.MAC]
 		if !k.ready {
-			*l = link{down: l.down, up: l.up, tested: l.tested, why: "no connection"}
+			if l.seen && l.internet {
+				l.downs = append(l.downs, now)
+			}
+			*l = link{down: l.down, up: l.up, tested: l.tested, downs: l.downs, day: l.day, spent: l.spent, why: "no connection"}
 			continue
 		}
 		if !l.seen { // trusted until proven otherwise, so a start never causes a switch
 			l.seen, l.internet, l.why = true, l.why == "", ""
+			if len(l.downs) > 0 {
+				l.hold(now, c.FailbackMinutes)
+			}
 			l.proven = now
 		}
 		l.sample(k, now)
@@ -202,7 +221,7 @@ func (m *Manager) round(ctx context.Context) {
 			continue
 		}
 		l.nextPing = now.Add(standbyEvery - Tick/2)
-		wg.Go(func() { m.check(ctx, k, l) })
+		wg.Go(func() { m.check(ctx, k, l, c.FailbackMinutes) })
 	}
 	m.mu.Unlock()
 	wg.Wait()
@@ -228,7 +247,18 @@ func (l *link) sample(k card, now time.Time) {
 	l.rx, l.rxAt = k.Interface.RxBytes, now
 }
 
-func (m *Manager) check(ctx context.Context, k card, l *link) {
+// hold keeps a connection that just came back in reserve: longer after every recent failure,
+// and never shorter than the owner asked for.
+func (l *link) hold(now time.Time, minutes int) {
+	l.downs = slices.DeleteFunc(l.downs, func(t time.Time) bool { return now.Sub(t) > forgetAfter })
+	wait := time.Duration(0)
+	if n := len(l.downs); n > 1 { // the first failure costs nothing extra
+		wait = min(holdStep<<min(n-2, 10), holdMax)
+	}
+	l.held = now.Add(max(wait, time.Duration(minutes)*time.Minute))
+}
+
+func (m *Manager) check(ctx context.Context, k card, l *link, failback int) {
 	name, now := k.Interface.Name, time.Now()
 	answered, ms := len(m.Settings.Ping) == 0, 0.0
 	for _, t := range m.Settings.Ping {
@@ -260,20 +290,31 @@ func (m *Manager) check(ctx context.Context, k card, l *link) {
 		} else {
 			l.webBad = 0
 		}
+		if errors.Is(err, errPortal) {
+			l.portal++
+		} else {
+			l.portal = 0
+		}
 		if err != nil || !l.internet || l.bad > 0 {
 			l.nextWeb = now.Add(webWorried)
 		}
 	}
-	web := len(m.Settings.Check) > 0
+	web, was := len(m.Settings.Check) > 0, l.internet
 	switch {
-	case errors.Is(err, errPortal):
-		l.internet, l.why = false, err.Error()
+	case l.portal >= portalAfter:
+		l.internet, l.why = false, errPortal.Error()
 	case l.bad >= failAfter && (!web || l.webBad > 0):
 		l.internet, l.why = false, "no answer from the internet"
 	case web && l.webBad >= 3:
 		l.internet, l.why = false, "pings pass, but web connections fail"
 	case !l.internet && l.webBad == 0 && (l.good >= backAfter || web && ask && err == nil && l.good == 0):
 		l.internet, l.why = true, ""
+	}
+	switch {
+	case was && !l.internet:
+		l.downs = append(l.downs, now)
+	case !was && l.internet:
+		l.hold(now, failback)
 	}
 }
 
@@ -333,7 +374,7 @@ func (m *Manager) decide(c config.Config, list []card, ifs []netstate.Interface)
 		if s.Over && stop {
 			rt.Stopped = append(rt.Stopped, k.Interface.Name)
 		}
-		health = append(health, Health{Name: k.Interface.Name, Ready: s.Connected, Internet: s.Internet, Slow: s.Slow, Over: s.Over, Stop: stop})
+		health = append(health, Health{Name: k.Interface.Name, Ready: s.Connected, Internet: s.Internet, Slow: s.Slow, Over: s.Over, Stop: stop, Held: now.Before(l.held)})
 	}
 	if managed {
 		rt.Active = Choose(health, pinned, current)
@@ -371,7 +412,7 @@ func (m *Manager) decide(c config.Config, list []card, ifs []netstate.Interface)
 	}
 	m.changes(old, rt, status)
 	if err := m.Engine.SetLive(rt); err != nil {
-		m.Engine.Reconcile() // puts everything back, or reports why not
+		m.Engine.Reconcile(true) // puts everything back, or reports why not
 	}
 }
 
@@ -428,7 +469,8 @@ func (m *Manager) speed(ctx context.Context, list []card) {
 	var pick *card
 	for _, k := range list {
 		l := m.links[k.WAN.MAC]
-		if k.WAN.MinDown == 0 || !k.ready || !l.internet || now.Before(l.nextSpeed) {
+		if k.WAN.MinDown == 0 || !k.ready || !l.internet || now.Before(l.nextSpeed) ||
+			l.day == now.YearDay() && l.spent+speedMax > speedDaily {
 			continue
 		}
 		active := slices.ContainsFunc(m.status, func(s Status) bool { return s.Active && s.MAC == k.WAN.MAC })
@@ -450,11 +492,17 @@ func (m *Manager) speed(ctx context.Context, list []card) {
 	go func() {
 		defer m.testing.Unlock()
 		k := *pick
-		size := int64(k.WAN.MinDown) * 1000 / 8 * 5 // five seconds at the minimum speed
+		// Up to five seconds at the minimum speed, but never much of a data plan.
+		size := min(int64(k.WAN.MinDown)*1000/8*5, speedMax)
+		before := counter(k.Interface.Name, true)()
 		kbit, err := m.Settings.measure(ctx, k.Interface.Name, false, size, 4*time.Second, counter(k.Interface.Name, true))
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		l, now := m.links[k.WAN.MAC], time.Now()
+		if d := now.YearDay(); d != l.day {
+			l.day, l.spent = d, 0
+		}
+		l.spent += min(size, int64(counter(k.Interface.Name, true)()-before))
 		if err != nil { // says nothing about the speed
 			l.nextSpeed = now.Add(speedWorried)
 			return
@@ -467,13 +515,16 @@ func (m *Manager) speed(ctx context.Context, list []card) {
 // judge needs two results in a row to change its mind.
 func (m *Manager) judge(k card, l *link, fast bool, now time.Time) {
 	if fast {
-		l.proven = now
+		l.proven, l.slowRuns = now, 0
+	} else {
+		l.slowRuns++
 	}
+	again := min(speedSlow<<min(max(l.slowRuns-2, 0), 6), 2*time.Hour)
 	if fast != l.slow { // agrees with what we believe
 		l.strikes = 0
 		l.nextSpeed = now.Add(speedWorried)
 		if l.slow {
-			l.nextSpeed = now.Add(speedSlow)
+			l.nextSpeed = now.Add(again)
 		}
 		return
 	}
@@ -540,7 +591,7 @@ func (m *Manager) Select(ctx context.Context, mac string, force bool) error {
 	m.pinned = mac
 	err := events.WriteJSON(m.path, map[string]string{"pinned": mac})
 	if l := m.links[mac]; l != nil && mac != "" {
-		l.internet, l.why, l.bad, l.webBad = true, "", 0, 0
+		l.internet, l.why, l.bad, l.webBad, l.portal = true, "", 0, 0, 0
 	}
 	m.mu.Unlock()
 	if err != nil {

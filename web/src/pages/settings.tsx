@@ -6,6 +6,8 @@ import { SelectField, TextField } from "@/components/field";
 import { Button } from "@/components/ui/button";
 import {
   api,
+  download,
+  signIn,
   useRevisions,
   useStatus,
   type Config,
@@ -145,10 +147,16 @@ function Backup() {
   };
   return (
     <div className="flex flex-wrap gap-2">
-      <Button variant="outline" asChild>
-        <a href="/api/backup" download>
-          Download backup
-        </a>
+      <Button
+        variant="outline"
+        onClick={() =>
+          download(
+            "backup",
+            `spudrouter-${new Date().toISOString().slice(0, 10)}.json`,
+          ).catch((e) => toast.error((e as Error).message))
+        }
+      >
+        Download backup
       </Button>
       <Button variant="outline" onClick={() => file.current?.click()}>
         Restore from file
@@ -321,7 +329,7 @@ function Password() {
       onSubmit={async (e) => {
         e.preventDefault();
         try {
-          await api("POST", "password", { current, password });
+          await signIn("password", { current, password });
           setCurrent("");
           setPassword("");
           toast.success("Password changed. Other browsers are signed out.");
@@ -354,6 +362,37 @@ function Password() {
         Change password
       </Button>
     </form>
+  );
+}
+
+function Secure() {
+  const s = useStatus().data;
+  if (!s) return <LoadingRows rows={1} />;
+  return (
+    <div className="flex flex-wrap items-center gap-4">
+      <p className="min-w-0 flex-1 text-[13px] text-muted-foreground">
+        {s.secure
+          ? "This connection is encrypted."
+          : "This connection is not encrypted, so others on your network could read your password. HTTPS works at the same address and port."}{" "}
+        The router signs its own certificate. To stop the browser's warning,
+        install the router's authority on your device. It is only valid for
+        private addresses and local names.
+      </p>
+      <div className="flex flex-wrap gap-2">
+        {!s.secure ? (
+          <Button asChild>
+            <a href={`https://${location.host}${location.pathname}`}>
+              Use HTTPS
+            </a>
+          </Button>
+        ) : null}
+        <Button variant="outline" asChild>
+          <a href="/api/ca.crt" download>
+            Download authority
+          </a>
+        </Button>
+      </div>
+    </div>
   );
 }
 
@@ -390,6 +429,9 @@ export function SettingsPage() {
         description="Restoring puts an old configuration in your draft for review."
       >
         <History />
+      </Panel>
+      <Panel title="Encrypted connection">
+        <Secure />
       </Panel>
       <Panel title="Password">
         <Password />

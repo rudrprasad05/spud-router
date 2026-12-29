@@ -1,4 +1,4 @@
-module github.com/spud/router
+module github.com/rudrprasad05/spud-router
 
 go 1.26.0
 

@@ -9,7 +9,7 @@ if [ "${1:-}" != inner ]; then
   go build -o "$bin/spudrouter" ./cmd/spudrouter
   # The scenarios share nothing, so they run side by side.
   pids=(); rc=0
-  for s in ${ONLY:-safety routing wan limits rules}; do
+  for s in ${ONLY:-safety routing guard damage wan lines limits strict rules}; do
     mkdir "$bin/$s"; cp "$bin/spudrouter" "$bin/$s/"
     unshare -Urnm --map-auto --pid --fork --kill-child --mount-proc "$0" inner "$bin/$s" $s >"$bin/$s.out" 2>&1 & pids+=($!)
   done
@@ -60,8 +60,9 @@ N
 
 export SPUDROUTER_VETH_AS_CARD=1 SPUDROUTER_PING=198.51.100.7 SPUDROUTER_CHECK=off SPUDROUTER_DATA="$bin/data" SPUDROUTER_WINDOW=6s
 start() { "$bin/spudrouter" >>"$bin/log" 2>&1 & pid=$!; for _ in $(seq 50); do curl -fs localhost:8480/healthz >/dev/null && return; sleep .1; done; die "daemon starts"; }
-api() { curl -s -b "$bin/jar" -c "$bin/jar" -H 'X-Spudrouter: 1' -H 'Content-Type: application/json' -X "$1" "localhost:8480/api/$2" ${3:+-d "$3"}; }
-case $scenario in wan | limits | rules) # a real answer, not only a ping, and a second provider
+signin() { api POST "$1" "$2" | jq -r '.key // empty' >"$bin/key"; [ -s "$bin/key" ] || die "$1"; }
+api() { curl -s -b "$bin/jar" -c "$bin/jar" -H "X-Spudrouter-Key: $(cat "$bin/key" 2>/dev/null)" -H 'X-Spudrouter: 1' -H 'Content-Type: application/json' -X "$1" "localhost:8480/api/$2" ${3:+-d "$3"}; }
+case $scenario in wan | lines | limits | strict | rules) # a real answer, not only a ping, and a second provider
   export SPUDROUTER_CHECK=http://198.51.100.7/204 SPUDROUTER_SPEED_DOWN='http://198.51.100.7/down?bytes=%d' SPUDROUTER_SPEED_UP=http://198.51.100.7/up
   ip netns add isp2; in_ isp2 ip link set lo up
   ip link add wan1 type veth peer name eth0 netns isp2; ip link set wan1 up
@@ -74,7 +75,7 @@ case $scenario in wan | limits | rules) # a real answer, not only a ping, and a 
   sleep .5 ;;
 esac
 start
-api POST setup "{\"code\":\"$(cat "$bin/data/setup-code")\",\"password\":\"correct horse\"}" >/dev/null
+signin setup "{\"code\":\"$(cat "$bin/data/setup-code")\",\"password\":\"correct horse\"}"
 cat >"$bin/dhcp.py" <<'P'
 """Minimal DHCP client: DISCOVER, REQUEST, then print address, router, DNS."""
 import os, socket, struct, sys, fcntl
@@ -92,6 +93,7 @@ def send(opts):
         o[d[p]] = d[p + 2:p + 2 + d[p + 1]]; p += 2 + d[p + 1]
     return d[16:20], o
 ask = b"\x37\x03\x01\x03\x06"
+if len(sys.argv) > 2: ask += b"\x0c" + bytes([len(sys.argv[2])]) + sys.argv[2].encode()  # a name of its own choice
 ip, o = send(b"\x35\x01\x01" + ask)
 ip, o = send(b"\x35\x01\x03\x32\x04" + ip + b"\x36\x04" + o[54] + ask)
 assert o[53] == b"\x05", "no ACK"
@@ -114,7 +116,9 @@ change() { # apply and confirm; a refused change must never look like a passed t
   r=$(api POST confirm); grep -q '"pendingDeadline":null' <<<"$r" || die "confirm refused: $r"
 }
 
-case $scenario in wan | limits | rules) . scripts/test-wan.sh; exit ;; esac
+case $scenario in wan | lines | limits | strict | rules) . scripts/test-wan.sh; exit ;; esac
+
+case $scenario in guard | damage) . scripts/test-guard.sh; exit ;; esac
 
 if [ $scenario = safety ]; then
 before=$(nft list ruleset; ip -4 addr; ip -4 route)
@@ -185,7 +189,7 @@ yes_ "deleted firewall table is repaired" nft list table inet spudrouter
 yes_ "dead DHCP server is restarted" pgrep dnsmasq
 kill $pid; wait $pid 2>/dev/null || true
 yes_ "internet keeps working while the router program is stopped" in_ home $P 198.51.100.7
-start; api POST login '{"password":"correct horse"}' >/dev/null
+start; signin login '{"password":"correct horse"}'
 api GET config | grep >/dev/null '"mode":"managed"' && ok "configuration survives a restart" || die "configuration survives a restart"
 
 change "$(cfg observe)"

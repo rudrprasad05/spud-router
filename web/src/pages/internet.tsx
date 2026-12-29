@@ -279,7 +279,7 @@ function Connection({
 }
 
 export function InternetPage() {
-  const { config } = useDraft();
+  const { config, edit } = useDraft();
   const status = useWan().data;
   const { busy, act } = useAct();
   if (!config)
@@ -324,6 +324,24 @@ export function InternetPage() {
           total={list.length}
         />
       ))}
+      {list.length > 1 ? (
+        <Panel title="Switching back">
+          <div className="grid items-start gap-4 sm:grid-cols-2">
+            <TextField
+              label="Wait before switching back (minutes)"
+              mono
+              inputMode="numeric"
+              placeholder="0"
+              value={config.failbackMinutes ? `${config.failbackMinutes}` : ""}
+              onChange={(v) =>
+                /^\d{0,4}$/.test(v) &&
+                edit((c) => void (c.failbackMinutes = Number(v || 0)))
+              }
+              hint="A better connection must work this long before it is used again. One that keeps failing waits longer by itself."
+            />
+          </div>
+        </Panel>
+      ) : null}
       {!list.length ? (
         <EmptyState
           icon={<Globe />}

@@ -43,6 +43,7 @@ export type Config = {
   limits: Limit[];
   schedules: Schedule[];
   timezone: string;
+  failbackMinutes: number;
 };
 /** Speeds are kbit/s; 0 is no limit. */
 export type Wan = {
@@ -104,6 +105,8 @@ export type Interface = {
   errors: number;
   suggested: Role | "";
   role: Role | "";
+  master: string;
+  parent: string;
 };
 export type Device = {
   id: string;
@@ -115,6 +118,7 @@ export type Device = {
   interface: string;
   randomized: boolean;
   repeater: boolean;
+  single: boolean;
   via: string;
   firstSeen: number;
   lastSeen: number;
@@ -153,6 +157,13 @@ export type Status = {
     at: number;
   }[];
   connections: { used: number; limit: number } | null;
+  secure: boolean;
+  update: {
+    state: "current" | "updated" | "failed" | "held" | "stale" | "error";
+    version: string;
+    text: string;
+    at: number;
+  } | null;
 };
 export type Series = {
   times: number[];
@@ -181,6 +192,31 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * The second half of the session. Browsers send the cookie to every program on the router's
+ * address, whatever its port. This storage belongs to the panel's own port alone.
+ */
+const KEY = "spudrouter-key";
+const key = () => localStorage.getItem(KEY) ?? "";
+
+export async function signIn(path: string, body: unknown) {
+  const r = await api<{ key: string }>("POST", path, body);
+  localStorage.setItem(KEY, r.key);
+}
+
+/** Saves a file that only a signed-in browser may read. */
+export async function download(path: string, name: string) {
+  const r = await fetch(`/api/${path}`, {
+    headers: { "X-Spudrouter-Key": key() },
+  });
+  if (!r.ok) throw new ApiError(r.status, "The file cannot be downloaded.");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(await r.blob());
+  a.download = name;
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
 export async function api<T>(
   method: string,
   path: string,
@@ -192,6 +228,7 @@ export async function api<T>(
       method,
       headers: {
         "X-Spudrouter": "1",
+        "X-Spudrouter-Key": key(),
         ...(body === undefined ? {} : { "Content-Type": "application/json" }),
       },
       body: body === undefined ? undefined : JSON.stringify(body),
@@ -239,7 +276,7 @@ export const useTraffic = (range: string) =>
 
 /** Cards a person can plug in. VLAN links share their card's hardware address, so leave them out. */
 export const isCard = (i: Interface) =>
-  i.kind === "ethernet" || i.kind === "wifi";
+  !i.master && ["ethernet", "wifi", "bond", "bridge"].includes(i.kind);
 
 /** Internet cards in priority order, like the router's own list. */
 export function wanOrder(c: Config): Wan[] {

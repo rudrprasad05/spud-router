@@ -3,7 +3,7 @@
 P="ping -c1 -W1"
 who() { in_ "${1:-home}" curl -sm3 http://198.51.100.7/who; }
 runs() { # name, wanted provider, seconds
-  local w; for _ in $(seq $(($3 * 2))); do w=$(who || true); [ "$w" = "$2" ] && { ok "$1"; return; }; sleep .5; done; die "$1 (runs through '$w')"
+  local w="" _; for _ in $(seq $(($3 * 2))); do w=$(who || true); [ "$w" = "$2" ] && { ok "$1"; return; }; sleep .5; done; die "$1 (runs through '$w')"
 }
 wan_() { api GET wan | python3 -c "import json,sys;l={x['interface']:x for x in json.load(sys.stdin)};print($1)"; }
 kbit() { # direction, namespace: speed of a two second transfer
@@ -48,7 +48,7 @@ runs "traffic follows at once" isp2 1
 [ "$(curl -sm3 http://198.51.100.7/who)" = isp2 ] && ok "the router itself follows" || die "the router itself follows"
 kill $pid; wait $pid 2>/dev/null || true
 runs "the choice holds while the router program is stopped" isp2 1
-start; api POST login '{"password":"correct horse"}' >/dev/null
+start; signin login '{"password":"correct horse"}'
 runs "and after its restart" isp2 1
 
 in_ isp2 ip addr del 198.51.100.7/32 dev lo; t=$SECONDS
@@ -70,7 +70,8 @@ yes_ "port forward from inside the house" in_ home curl -fsm3 http://203.0.113.2
 yes_ "guests may use a public port" in_ guest curl -fsm3 http://203.0.113.2:8080/
 no_ "guests still cannot reach it directly" in_ guest curl -fsm2 http://192.168.50.42:8000/
 
-change "$(cfg managed "$two; c['wans'][0].update(dataGb=10)")"
+elif [ "$scenario" = lines ]; then
+change "$(cfg managed "$two; c['wans'][0].update(dataGb=10)")"; runs "online" isp 10
 api POST wan/used "{\"mac\":\"$wan\",\"gb\":10.5}" >/dev/null
 runs "leaves a connection whose data plan is used up" isp2 6
 ip link set wan1 down
@@ -91,6 +92,9 @@ seen
 L "c['limits']=[dict(target='device:$hmac',down=4000,up=2000)]"
 about "device download limit" "$(kbit down)" 4000
 about "device upload limit" "$(kbit up)" 2000
+in_ home ip addr add 192.168.50.177/24 dev eth0; in_ home ip route replace default via 192.168.50.1 src 192.168.50.177
+about "a second address does not shed the limit" "$(kbit down)" 4000
+in_ home ip addr del 192.168.50.177/24 dev eth0; in_ home ip route replace default via 192.168.50.1
 free_ "other devices keep full speed" "$(kbit down guest)"
 in_ home python3 -c "
 import socket,threading,time
@@ -109,6 +113,8 @@ api POST wan/select "{\"mac\":\"$wan1\"}" >/dev/null; runs "second connection" i
 about "the limit follows to the other connection" "$(kbit up)" 2000
 api POST wan/select '{"mac":""}' >/dev/null
 
+elif [ "$scenario" = strict ]; then
+seen
 L "c['limits']=[dict(target='network:guest',down=3000,up=1500),dict(target='device:$hmac',down=9000,up=0)]"
 about "network download limit" "$(kbit down guest)" 3000
 about "network upload limit" "$(kbit up guest)" 1500
@@ -153,15 +159,19 @@ api GET backup >"$bin/backup.json"; grep -q "$(cat "$bin/data/auth.json" | pytho
 api POST restore "$(cat "$bin/backup.json")" | grep >/dev/null '"schedules":\[{"name":"Night"' && ok "backup can be restored" || die "backup can be restored"
 fi
 
-if [ "$scenario" = limits ]; then # the way out without the panel
+if [ "$scenario" = rules ] || [ "$scenario" = limits ]; then # nothing was damaged, so nothing may be repaired
+  sleep 18; n=$(api GET events | jq '[.[]|select(.text|startswith("Repairing"))]|length')
+  [ "$n" = 0 ] && ok "a quiet router repairs nothing" || die "a quiet router repairs nothing: $(api GET events | jq -c '[.[]|select(.text|startswith("Repairing"))|.text]')"
+fi
+if [ "$scenario" = strict ]; then # the way out without the panel
   no_ "release refuses while the program runs" "$bin/spudrouter" release
   kill $pid; wait $pid 2>/dev/null || true
   yes_ "release gives everything back" "$bin/spudrouter" release
-  start; api POST login '{"password":"correct horse"}' >/dev/null
+  start; signin login '{"password":"correct horse"}'
   api GET config | grep >/dev/null '"mode":"observe"' && ok "and stays in observe mode after a restart" || die "and stays in observe mode after a restart"
 else change "$(cfg observe "$two")"; fi
 after=$(ip -4 rule; ip -4 route show table all | sort; tc qdisc show; ip -br link | awk '{print $1}')
-if [ "$scenario" != wan ]; then
+if [ "$scenario" != wan ] && [ "$scenario" != lines ]; then
   [ "$before" = "$after" ] && ok "observe mode leaves no route, rule, queue or link behind" || { diff <(echo "$before") <(echo "$after") || true; die "observe mode leaves nothing behind"; }
 else
   ip -4 rule | grep >/dev/null -E '84[89]|suppress' && die "observe mode removes the routing rules" || ok "observe mode removes the routing rules"
