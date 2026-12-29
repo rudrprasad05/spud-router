@@ -23,6 +23,8 @@ import (
 	"github.com/spud/router/internal/events"
 	"github.com/spud/router/internal/monitor"
 	"github.com/spud/router/internal/netstate"
+	"github.com/spud/router/internal/usage"
+	"github.com/spud/router/internal/wan"
 )
 
 var version = "dev"
@@ -48,16 +50,31 @@ func main() {
 		fmt.Println(version)
 	case "health":
 		err = health(*listen)
+	case "release":
+		if err = release(*listen, *data); err == nil {
+			fmt.Println("Back in observe mode. Nothing of spudrouter is left in the host's network.")
+		}
 	case "reset-password":
 		if err = os.Remove(filepath.Join(*data, "auth.json")); err == nil {
 			fmt.Println("Password removed. Restart the container, then read the new setup code from its log.")
 		}
 	default:
-		err = fmt.Errorf("unknown command %q (serve, version, health, reset-password)", flag.Arg(0))
+		err = fmt.Errorf("unknown command %q (serve, version, health, release, reset-password)", flag.Arg(0))
 	}
 	if err != nil {
 		log.Fatal(err)
 	}
+}
+
+func release(listen, data string) error {
+	if health(listen) == nil {
+		return errors.New("spudrouter is running; stop its container first, or switch to observe mode in the panel")
+	}
+	eng, err := engine.Open(data, events.Open(data))
+	if err != nil {
+		return err
+	}
+	return eng.Release()
 }
 
 func health(listen string) error {
@@ -97,13 +114,20 @@ func serve(listen, data string) error {
 	if err != nil {
 		return err
 	}
+	use, err := usage.Open(data)
+	if err != nil {
+		return err
+	}
 	mon := monitor.New(tick)
+	links := wan.New(data)
+	links.Settings, links.Engine, links.Monitor, links.Usage, links.Log, links.Devices = checks(), eng, mon, use, ev, reg.Addresses
+	eng.Addresses = reg.Addresses
 	eng.Start()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	go watch(ctx, eng, reg, mon, ev)
-	go probe(ctx, eng, mon)
+	go watch(ctx, eng, reg, mon, use, links, ev)
+	go links.Run(ctx)
 	go every(ctx, time.Minute, func() { reg.ResolveNames(ctx) })
 
 	hosts := []string{}
@@ -112,7 +136,7 @@ func serve(listen, data string) error {
 			hosts = append(hosts, h)
 		}
 	}
-	s := &api.Server{Version: version, Started: time.Now(), Engine: eng, Devices: reg, Monitor: mon, Auth: a, Log: ev, Hosts: hosts}
+	s := &api.Server{Version: version, Started: time.Now(), Engine: eng, Devices: reg, Monitor: mon, Auth: a, Log: ev, Hosts: hosts, WAN: links, Usage: use}
 	srv := &http.Server{Addr: listen, Handler: s.Handler(), ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout: 15 * time.Second, IdleTimeout: time.Minute, MaxHeaderBytes: 16 << 10}
 	if c := a.SetupCode(); c != "" {
@@ -129,8 +153,8 @@ func serve(listen, data string) error {
 		_ = srv.Shutdown(c)
 	}
 	eng.Stop()
-	if e := reg.Save(); e != nil {
-		log.Printf("save devices: %v", e)
+	if e := errors.Join(reg.Save(), use.Save()); e != nil {
+		log.Printf("save: %v", e)
 	}
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
@@ -152,7 +176,7 @@ func every(ctx context.Context, d time.Duration, f func()) {
 }
 
 // watch follows cards, traffic and devices, and repairs drift.
-func watch(ctx context.Context, eng *engine.Engine, reg *devices.Registry, mon *monitor.Monitor, ev *events.Log) {
+func watch(ctx context.Context, eng *engine.Engine, reg *devices.Registry, mon *monitor.Monitor, use *usage.Store, links *wan.Manager, ev *events.Log) {
 	var known map[string]netstate.Interface
 	n, failing := 0, false
 	every(ctx, tick, func() {
@@ -176,16 +200,25 @@ func watch(ctx context.Context, eng *engine.Engine, reg *devices.Registry, mon *
 			}
 			if c.Mode == config.ModeManaged {
 				if up, down, ok := monitor.Counters(ctx); ok {
-					reg.Count(up, down, now)
+					macs, loc := map[string]string{}, c.Location()
+					for _, i := range ifs {
+						macs[i.Name] = i.MAC
+					}
+					for _, v := range reg.Count(up, down, now) {
+						use.Device(macs[v.Card], v.Device, usage.Bytes{Down: v.Down, Up: v.Up}, loc)
+					}
 				}
 			}
+		}
+		if changed {
+			links.Kick()
 		}
 		if changed || n%8 == 0 {
 			eng.Reconcile()
 		}
 		if n%150 == 0 {
-			if err := reg.Save(); err != nil {
-				log.Printf("save devices: %v", err)
+			if err := errors.Join(reg.Save(), use.Save()); err != nil {
+				log.Printf("save: %v", err)
 			}
 		}
 	})
@@ -228,20 +261,20 @@ func cards(known *map[string]netstate.Interface, ifs []netstate.Interface, c con
 	return changed
 }
 
-func probe(ctx context.Context, eng *engine.Engine, mon *monitor.Monitor) {
-	target := env("SPUDROUTER_PING", "1.1.1.1")
-	if target == "off" {
-		return
+// checks reads what the internet checks talk to. "off" disables one of them.
+func checks() wan.Settings {
+	s := wan.Defaults()
+	list := func(key string, def []string) []string {
+		switch v := os.Getenv(key); v {
+		case "":
+			return def
+		case "off":
+			return nil
+		default:
+			return strings.Split(v, ",")
+		}
 	}
-	every(ctx, 10*time.Second, func() {
-		ifs, err := netstate.List(eng.Active())
-		if err != nil {
-			return
-		}
-		for _, i := range ifs {
-			if i.Role == config.RoleWAN && i.Up && len(i.Addresses) > 0 {
-				mon.Probe(i.Name, target)
-			}
-		}
-	})
+	s.Ping, s.Check = list("SPUDROUTER_PING", s.Ping), list("SPUDROUTER_CHECK", s.Check)
+	s.Down, s.Up = env("SPUDROUTER_SPEED_DOWN", s.Down), env("SPUDROUTER_SPEED_UP", s.Up)
+	return s
 }

@@ -25,6 +25,10 @@ import (
 type owned struct {
 	Links []string    `json:"links"`
 	Addrs []ownedAddr `json:"addrs"`
+	// Queues and Ingress list the cards on which we replaced the host's traffic queue.
+	Queues  []string `json:"queues"`
+	Ingress []string `json:"ingress"`
+	Routes  bool     `json:"routes"` // our routing rules and tables are in place
 }
 
 type ownedAddr struct {
@@ -81,7 +85,7 @@ func (e *Engine) execute(c config.Config) error {
 			return errors.New("the host does not forward traffic; run on the host: sudo sysctl -w net.ipv4.ip_forward=1")
 		}
 	}
-	r, _, _, err := resolve(c)
+	r, _, _, err := e.resolve(c)
 	if err != nil {
 		return err
 	}
@@ -92,12 +96,22 @@ func (e *Engine) execute(c config.Config) error {
 	if err := dockerUser(ctx, r); err != nil {
 		return err
 	}
-	want := owned{}
+	want := owned{Queues: e.owned.Queues, Ingress: e.owned.Ingress, Routes: e.owned.Routes}
+	for _, q := range render.Shape(r).IFB {
+		want.Links = append(want.Links, q)
+	}
 	for _, n := range r.Nets {
 		if err := e.ensureNet(n, &want); err != nil {
 			return fmt.Errorf("%s: %w", n.Name, err)
 		}
 	}
+	if err := e.route(r); err != nil {
+		return err
+	}
+	if err := e.shape(ctx, r); err != nil {
+		return err
+	}
+	want.Queues, want.Ingress, want.Routes = e.owned.Queues, e.owned.Ingress, e.owned.Routes
 	if err := e.prune(want); err != nil {
 		return err
 	}
@@ -210,7 +224,7 @@ func (e *Engine) prune(want owned) error {
 func (e *Engine) teardown(ctx context.Context) error {
 	e.dns.stop()
 	if !netstate.CanManage() {
-		if len(e.owned.Links)+len(e.owned.Addrs) > 0 {
+		if len(e.owned.Links)+len(e.owned.Addrs)+len(e.owned.Queues)+len(e.owned.Ingress) > 0 || e.owned.Routes {
 			return errors.New("cannot remove earlier changes without NET_ADMIN; start the managed container once")
 		}
 		return nil
@@ -219,6 +233,12 @@ func (e *Engine) teardown(ctx context.Context) error {
 		return fmt.Errorf("remove firewall table: %s", out)
 	}
 	if err := dockerUser(ctx, render.Resolved{}); err != nil {
+		return err
+	}
+	if err := e.unroute(); err != nil {
+		return err
+	}
+	if err := e.shape(ctx, render.Resolved{}); err != nil {
 		return err
 	}
 	return e.prune(owned{})
@@ -283,6 +303,12 @@ func (e *Engine) drift(r render.Resolved, ifs []netstate.Interface) string {
 		if !ok {
 			return n.Name + " lost its address"
 		}
+	}
+	if why := e.routeDrift(r); why != "" {
+		return why
+	}
+	if why := e.shapeDrift(ctx, r); why != "" {
+		return why
 	}
 	if render.NeedsDnsmasq(r) && !e.dns.alive() {
 		return "the DHCP and DNS server stopped"

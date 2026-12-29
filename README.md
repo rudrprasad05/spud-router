@@ -3,7 +3,7 @@
 Turns a Linux machine you already use, such as a Raspberry Pi, into a router. It runs in one
 Docker container next to everything else on the machine. There is nothing to flash.
 
-**Status:** v0.1. Tested in simulated networks, not yet on real hardware.
+**Status:** v0.2. Tested in simulated networks, not yet on real hardware.
 
 ## What it does
 
@@ -11,6 +11,12 @@ Docker container next to everything else on the machine. There is nothing to fla
 - **Devices** appear by themselves, with maker, name, addresses and traffic. Devices behind a Wi-Fi repeater are kept apart.
 - **Networks and VLANs**, each with an access level: everything, internet only (guests), or nothing (cameras).
 - **DHCP and DNS** built in, or left to Technitium, Pi-hole or another server. It looks for other DHCP servers before it starts its own.
+- **Several internet connections** in the order you choose. If one fails, is too slow, or has used up its data plan, the next takes over. Switch by hand at any time.
+- **Speed limits** for a device, a network or a whole connection, separate for download and upload. The strictest wins.
+- **Smooth calls during downloads** (CAKE queues) on every connection with a limit.
+- **Data usage** per device and connection, by day, kept across restarts.
+- **Schedules** that switch off the internet of a device or network at set times.
+- **Backup and restore**, and import of reserved addresses from Technitium.
 - **Reserved addresses, port forwards, blocked devices.**
 - **Monitoring:** traffic per card and device, latency, packet loss, connections, activity log.
 - **Changes that undo themselves.** You see the exact plan first. After applying you have 60 seconds to confirm, or the old configuration returns, also after a crash or power cut.
@@ -20,7 +26,7 @@ Docker container next to everything else on the machine. There is nothing to fla
 | Mode | Container permission | Effect |
 | --- | --- | --- |
 | Observe (default) | no `NET_ADMIN` | Watches only. The kernel refuses any change |
-| Managed | `NET_ADMIN` | Owns one nftables table, plus the VLANs and addresses it added. Everything else on the host stays |
+| Managed | `NET_ADMIN` | Owns one nftables table, plus the VLANs, addresses, routing rules and queues it added. Everything else on the host stays |
 
 ## Install
 
@@ -32,9 +38,22 @@ sudo bash install.sh --managed    # may manage the network, once you confirm it 
 
 Open port 8480 on the machine. The setup code is in `docker logs spudrouter`.
 
+## Give the network back
+
+Switch to observe mode in the panel. If the panel cannot be reached, run this on the machine:
+
+```bash
+cd /opt/spudrouter
+sudo docker compose stop
+sudo docker compose run --rm spudrouter release
+sudo docker compose start     # optional: keeps watching, changes nothing
+```
+
+The configuration stays, so you can take over again later.
+
 ## Development
 
-Go 1.26 (downloaded by `make` if yours is older), Node 24, `nft`, `dnsmasq`. Nothing here needs root or touches your own network.
+Go 1.26 (downloaded by `make` if yours is older), Node 24, `nft`, `dnsmasq`, `tc`. Nothing here needs root or touches your own network.
 
 ```bash
 make setup

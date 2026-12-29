@@ -94,7 +94,7 @@ function AddForward() {
           mono
           value={f.toIp}
           onChange={(toIp) => set({ toIp })}
-          placeholder="192.168.2.20"
+          placeholder="192.168.1.20"
           error={badIp ? "Not in any of your networks." : undefined}
         />
       </div>

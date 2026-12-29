@@ -3,10 +3,12 @@
 package engine
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
@@ -63,6 +65,10 @@ type Engine struct {
 	owned   owned
 	dns     *dnsmasq
 	lastErr string
+	live    render.Runtime
+	queued  map[string]string // tc commands in force by card
+	// Addresses looks up a device's current addresses.
+	Addresses func(id string) []string
 	// Confirm window; tests shorten it.
 	Window time.Duration
 }
@@ -91,6 +97,10 @@ func Open(dir string, log *events.Log) (*Engine, error) {
 			return nil, fmt.Errorf("owned.json is damaged: %w", err)
 		}
 	}
+	// Losing this file only means that schedules and the connection choice are worked out again.
+	if b, err := os.ReadFile(e.path("runtime.json")); err == nil {
+		_ = json.Unmarshal(b, &e.live)
+	}
 	return e, nil
 }
 
@@ -117,6 +127,25 @@ func (e *Engine) Stop() {
 		e.timer.Stop()
 	}
 	e.dns.stop()
+}
+
+// Release returns to observe mode and removes everything this program added to the host. It is
+// the way out when the panel cannot be used, so no other process may run the engine meanwhile.
+func (e *Engine) Release() error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	_ = os.Remove(e.path("pending.json"))
+	if e.current.Mode == config.ModeManaged {
+		c := e.current
+		c.Mode = config.ModeObserve
+		c.Revision++
+		// Saved first: a restart must not take over again.
+		if err := e.commit(c); err != nil {
+			return err
+		}
+		e.log.Add("warning", "config", "Routing was given back to the host with the release command.")
+	}
+	return e.teardown(context.Background())
 }
 
 func (e *Engine) setErr(err error) {
@@ -165,24 +194,72 @@ func (e *Engine) State() State {
 	return s
 }
 
-func resolve(c config.Config) (render.Resolved, []netstate.Interface, []string, error) {
+// SetLive updates what changes without the owner: connection in use, pauses, addresses.
+func (e *Engine) SetLive(rt render.Runtime) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if same(rt, e.live) {
+		return nil
+	}
+	e.live = rt
+	if err := events.WriteJSON(e.path("runtime.json"), rt); err != nil {
+		return err
+	}
+	c := e.active()
+	if c.Mode != config.ModeManaged || !netstate.CanManage() {
+		return nil
+	}
+	r, _, _, err := e.resolve(c)
+	if err != nil {
+		return err
+	}
+	ctx := context.Background()
+	if out, err := run(ctx, render.Sets(r), "nft", "-f", "-"); err != nil {
+		// The table is missing: the repair that follows puts everything in place.
+		return fmt.Errorf("firewall sets: %s", out)
+	}
+	if err := e.route(r); err != nil {
+		return err
+	}
+	return e.shape(ctx, r) // a device may have moved to another network
+}
+
+func (e *Engine) resolve(c config.Config) (render.Resolved, []netstate.Interface, []string, error) {
 	ifs, err := netstate.List(c)
 	if err != nil {
 		return render.Resolved{}, nil, nil, err
 	}
-	r := render.Resolved{Config: c}
-	byMAC := map[string]string{}
+	r := render.Resolved{Config: c, Live: e.live}
+	r.Live.Devices = maps.Clone(e.live.Devices)
+	if r.Live.Devices == nil {
+		r.Live.Devices = map[string][]string{}
+	}
+	for _, l := range c.Limits { // a new limit must work, and be checked, right away
+		if kind, id := config.Target(l.Target); kind == "device" && r.Live.Devices[id] == nil && e.Addresses != nil {
+			r.Live.Devices[id] = e.Addresses(id)
+		}
+	}
+	byMAC, cards := map[string]string{}, map[string]netstate.Interface{}
 	for _, i := range ifs {
 		if !i.Physical() {
 			continue
 		}
-		byMAC[i.MAC] = i.Name
+		byMAC[i.MAC], cards[i.MAC] = i.Name, i
 		// Only explicit roles count: a guess must never decide what the firewall trusts.
 		if c.Interfaces[i.MAC] == config.RoleWAN {
 			r.WAN = append(r.WAN, i.Name)
 		}
 	}
 	sort.Strings(r.WAN)
+	for _, w := range c.Links() {
+		if i, ok := cards[w.MAC]; ok {
+			l := render.Link{WAN: w, Interface: i.Name, Gateway: i.Gateway}
+			if p := i.Prefixes(); len(p) > 0 {
+				l.Subnet, l.Address = p[0].Masked().String(), p[0].Addr().String()
+			}
+			r.Links = append(r.Links, l)
+		}
+	}
 	var missing []string
 	for _, n := range c.Networks {
 		p, ok := byMAC[n.Parent]
@@ -211,7 +288,7 @@ func (e *Engine) plan(ctx context.Context, c config.Config) Plan {
 		p.Errors = strings.Split(err.Error(), "\n")
 		return p
 	}
-	r, ifs, missing, err := resolve(c)
+	r, ifs, missing, err := e.resolve(c)
 	if err != nil {
 		fail("%v", err)
 		return p
@@ -258,6 +335,12 @@ func (e *Engine) plan(ctx context.Context, c config.Config) Plan {
 				}
 			}
 		}
+	}
+	if strict := netstate.StrictPaths(r.WAN); len(r.WAN) > 1 && len(strict) > 0 {
+		warn("The host drops answers on %s while another connection is in use (rp_filter=1), so failover cannot check it. Run on the host: sudo sysctl -w net.ipv4.conf.all.rp_filter=2", strings.Join(strict, ", "))
+	}
+	for _, m := range e.foreignQueues(ctx, render.Shape(r)) {
+		fail("%s", m)
 	}
 	// Our own dnsmasq is allowed to hold these ports.
 	if render.ServesDHCP(r) && !(e.dns.alive() && e.dns.dhcp) {
@@ -416,7 +499,7 @@ func (e *Engine) Reconcile() {
 	if c.Mode != config.ModeManaged {
 		return
 	}
-	r, ifs, _, err := resolve(c)
+	r, ifs, _, err := e.resolve(c)
 	if err != nil {
 		e.setErr(err)
 		return
@@ -471,6 +554,28 @@ func Describe(a, b config.Config) []string {
 	}, add)
 	id := func(s string) (string, string) { return s, "block on " + strings.TrimPrefix(s, "ip:") }
 	diff(a.Blocked, b.Blocked, id, add)
+	diff(a.WANs, b.WANs, func(w config.WAN) (string, string) { return w.MAC, "settings of connection " + cmp.Or(w.Name, w.MAC) }, add)
+	order := func(c config.Config) (l []string) {
+		for _, w := range c.Links() {
+			l = append(l, w.MAC)
+		}
+		return l
+	}
+	if x, y := order(a), order(b); len(x) == len(y) && !same(x, y) {
+		add("Change the order of the internet connections")
+	}
+	names := map[string]string{}
+	for _, n := range append(append([]config.Network{}, a.Networks...), b.Networks...) {
+		names["network:"+n.ID] = n.Name
+	}
+	diff(a.Limits, b.Limits, func(l config.Limit) (string, string) {
+		_, id := config.Target(l.Target)
+		return l.Target, "speed limit for " + cmp.Or(names[l.Target], strings.TrimPrefix(id, "ip:"))
+	}, add)
+	diff(a.Schedules, b.Schedules, func(s config.Schedule) (string, string) { return s.Name, "schedule " + s.Name }, add)
+	if a.Timezone != b.Timezone {
+		add("Change the time zone to %s", cmp.Or(b.Timezone, "UTC"))
+	}
 	sort.Strings(out)
 	return out
 }

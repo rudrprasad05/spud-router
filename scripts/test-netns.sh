@@ -7,9 +7,9 @@ cd "$(dirname "$0")/.."
 if [ "${1:-}" != inner ]; then
   bin="$(mktemp -d)"; trap 'rm -rf "$bin"' EXIT
   go build -o "$bin/spudrouter" ./cmd/spudrouter
-  # The two scenarios share nothing, so they run side by side.
+  # The scenarios share nothing, so they run side by side.
   pids=(); rc=0
-  for s in ${ONLY:-safety routing}; do
+  for s in ${ONLY:-safety routing wan limits rules}; do
     mkdir "$bin/$s"; cp "$bin/spudrouter" "$bin/$s/"
     unshare -Urnm --map-auto --pid --fork --kill-child --mount-proc "$0" inner "$bin/$s" $s >"$bin/$s.out" 2>&1 & pids+=($!)
   done
@@ -27,6 +27,7 @@ in_()  { local ns="$1"; shift; ip netns exec "$ns" "$@"; }
 
 for ns in isp home guest; do ip netns add $ns; in_ $ns ip link set lo up; done
 # A DHCP client without an address must not drop the answer as "unroutable".
+sysctl -qw net.ipv4.conf.all.rp_filter=2 net.ipv4.conf.default.rp_filter=2   # as on Debian and Fedora
 for ns in home guest; do in_ $ns sysctl -qw net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.default.rp_filter=0; done
 ip link set lo up
 ip link add wan0 type veth peer name eth0 netns isp
@@ -57,9 +58,21 @@ table ip filter {
 }
 N
 
-export SPUDROUTER_VETH_AS_CARD=1 SPUDROUTER_PING=198.51.100.7 SPUDROUTER_DATA="$bin/data" SPUDROUTER_WINDOW=6s
+export SPUDROUTER_VETH_AS_CARD=1 SPUDROUTER_PING=198.51.100.7 SPUDROUTER_CHECK=off SPUDROUTER_DATA="$bin/data" SPUDROUTER_WINDOW=6s
 start() { "$bin/spudrouter" >>"$bin/log" 2>&1 & pid=$!; for _ in $(seq 50); do curl -fs localhost:8480/healthz >/dev/null && return; sleep .1; done; die "daemon starts"; }
 api() { curl -s -b "$bin/jar" -c "$bin/jar" -H 'X-Spudrouter: 1' -H 'Content-Type: application/json' -X "$1" "localhost:8480/api/$2" ${3:+-d "$3"}; }
+case $scenario in wan | limits | rules) # a real answer, not only a ping, and a second provider
+  export SPUDROUTER_CHECK=http://198.51.100.7/204 SPUDROUTER_SPEED_DOWN='http://198.51.100.7/down?bytes=%d' SPUDROUTER_SPEED_UP=http://198.51.100.7/up
+  ip netns add isp2; in_ isp2 ip link set lo up
+  ip link add wan1 type veth peer name eth0 netns isp2; ip link set wan1 up
+  ip addr add 192.0.2.2/24 dev wan1;
+  ip route replace default via 203.0.113.1 metric 100; ip route del default via 203.0.113.1 metric 0
+  ip route add default via 192.0.2.1 metric 50     # the host prefers the second one
+  in_ isp2 ip addr add 192.0.2.1/24 dev eth0; in_ isp2 ip link set eth0 up; in_ isp2 ip addr add 198.51.100.7/32 dev lo
+  for n in isp isp2; do in_ $n python3 scripts/fake-internet.py $n & done
+  wan1=$(ip -j link show wan1 | python3 -c 'import json,sys;print(json.load(sys.stdin)[0]["address"])')
+  sleep .5 ;;
+esac
 start
 api POST setup "{\"code\":\"$(cat "$bin/data/setup-code")\",\"password\":\"correct horse\"}" >/dev/null
 cat >"$bin/dhcp.py" <<'P'
@@ -100,6 +113,8 @@ change() { # apply and confirm; a refused change must never look like a passed t
   local r; r=$(api POST apply "$1"); grep -q '"pendingDeadline":[0-9]' <<<"$r" || die "change refused: $r"
   r=$(api POST confirm); grep -q '"pendingDeadline":null' <<<"$r" || die "confirm refused: $r"
 }
+
+case $scenario in wan | limits | rules) . scripts/test-wan.sh; exit ;; esac
 
 if [ $scenario = safety ]; then
 before=$(nft list ruleset; ip -4 addr; ip -4 route)

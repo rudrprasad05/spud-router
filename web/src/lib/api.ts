@@ -39,6 +39,52 @@ export type Config = {
   forwards: Forward[];
   openPorts: OpenPort[];
   blocked: string[];
+  wans: Wan[];
+  limits: Limit[];
+  schedules: Schedule[];
+  timezone: string;
+};
+/** Speeds are kbit/s; 0 is no limit. */
+export type Wan = {
+  mac: string;
+  name: string;
+  down: number;
+  up: number;
+  minDown: number;
+  dataGb: number;
+  resetDay: number;
+  atLimit: "switch" | "stop";
+};
+export type Limit = { target: string; down: number; up: number };
+export type Schedule = {
+  name: string;
+  targets: string[];
+  days: number[];
+  from: string;
+  to: string;
+};
+export type WanStatus = {
+  mac: string;
+  name: string;
+  interface: string;
+  active: boolean;
+  pinned: boolean;
+  connected: boolean;
+  internet: boolean;
+  why: string;
+  slow: boolean;
+  down: number;
+  up: number;
+  testedAt: number;
+  used: number;
+  plan: number;
+  resetsAt: number;
+  over: boolean;
+};
+export type Bytes = { down: number; up: number };
+export type Usage = {
+  days: { day: string; cards: Record<string, Bytes> }[];
+  devices: Record<string, Record<string, Bytes>>;
 };
 export type Interface = {
   index: number;
@@ -175,6 +221,13 @@ export const useInterfaces = () =>
 export const useDevices = () => useQuery(get<Device[]>("devices", 6000));
 export const useConfig = () => useQuery(get<Config>("config", 10_000));
 export const useEvents = () => useQuery(get<Event[]>("events", 10_000));
+export const useWan = () => useQuery(get<WanStatus[]>("wan", 3000));
+export const useUsage = (days: number) =>
+  useQuery({
+    queryKey: ["usage", days],
+    queryFn: () => api<Usage>("GET", `usage?days=${days}`),
+    refetchInterval: 15_000,
+  });
 export const useRevisions = () =>
   useQuery(get<Revision[]>("revisions", 30_000));
 export const useTraffic = (range: string) =>
@@ -188,12 +241,38 @@ export const useTraffic = (range: string) =>
 export const isCard = (i: Interface) =>
   i.kind === "ethernet" || i.kind === "wifi";
 
+/** Internet cards in priority order, like the router's own list. */
+export function wanOrder(c: Config): Wan[] {
+  const is = (mac: string) => c.interfaces[mac] === "wan";
+  const listed = c.wans.filter((w) => is(w.mac));
+  const rest = Object.keys(c.interfaces)
+    .filter((m) => is(m) && !listed.some((w) => w.mac === m))
+    .sort();
+  return [
+    ...listed,
+    ...rest.map((mac): Wan => ({
+      mac,
+      name: "",
+      down: 0,
+      up: 0,
+      minDown: 0,
+      dataGb: 0,
+      resetDay: 1,
+      atLimit: "switch",
+    })),
+  ];
+}
+export function setLimit(c: Config, l: Limit) {
+  c.limits = c.limits.filter((x) => x.target !== l.target);
+  if (l.down || l.up) c.limits.push(l);
+}
+
 export const deviceName = (d: Device) =>
   d.name ||
   d.host ||
   (d.repeater ? "Wi-Fi repeater" : d.via ? "Behind repeater" : d.vendor) ||
   "Unknown device";
-/** Network prefix helpers for /16 to /30 IPv4 addresses with a prefix, such as 192.168.2.1/24. */
+/** Network prefix helpers for /16 to /30 IPv4 addresses with a prefix, such as 192.168.1.1/24. */
 export const ipToInt = (ip: string) =>
   ip.split(".").reduce((n, p) => n * 256 + Number(p), 0);
 export const intToIp = (n: number) =>

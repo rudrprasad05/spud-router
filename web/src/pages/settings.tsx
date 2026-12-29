@@ -1,10 +1,17 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { toast } from "sonner";
 import { LoadingRows, Page, PageHeader, Panel } from "@/components/kana/page";
 import { RelTime } from "@/components/kana/time";
 import { SelectField, TextField } from "@/components/field";
 import { Button } from "@/components/ui/button";
-import { api, useRevisions, useStatus, type Config } from "@/lib/api";
+import {
+  api,
+  useRevisions,
+  useStatus,
+  type Config,
+  inside,
+  type Reservation,
+} from "@/lib/api";
 import { useDraft } from "@/lib/draft";
 
 function Mode() {
@@ -83,6 +90,170 @@ function Dns() {
         />
       ) : null}
     </div>
+  );
+}
+
+const ZONES = Intl.supportedValuesOf("timeZone");
+
+function Zone() {
+  const { config, edit } = useDraft();
+  if (!config) return <LoadingRows rows={1} />;
+  const here = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  return (
+    <div className="grid items-end gap-4 sm:grid-cols-2">
+      <SelectField
+        label="Time zone"
+        value={config.timezone || "UTC"}
+        onChange={(v) => edit((c) => void (c.timezone = v))}
+        options={[...new Set(["UTC", here, ...ZONES])].map((z) => ({
+          value: z,
+          label: z,
+        }))}
+      />
+      {(config.timezone || "UTC") !== here ? (
+        <Button
+          variant="outline"
+          className="justify-self-start"
+          onClick={() => edit((c) => void (c.timezone = here))}
+        >
+          Use {here}
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
+function Backup() {
+  const { live, edit } = useDraft();
+  const file = useRef<HTMLInputElement>(null);
+  const restore = async (f: File) => {
+    try {
+      const c = await api<Config>(
+        "POST",
+        "restore",
+        JSON.parse(await f.text()),
+      );
+      edit((d) => void Object.assign(d, c, { revision: live?.revision }));
+      toast.info("The backup is in your draft. Review it to make it live.");
+    } catch (e) {
+      toast.error(
+        e instanceof SyntaxError
+          ? "This is not a spudrouter backup."
+          : (e as Error).message,
+      );
+    }
+  };
+  return (
+    <div className="flex flex-wrap gap-2">
+      <Button variant="outline" asChild>
+        <a href="/api/backup" download>
+          Download backup
+        </a>
+      </Button>
+      <Button variant="outline" onClick={() => file.current?.click()}>
+        Restore from file
+      </Button>
+      <input
+        ref={file}
+        type="file"
+        accept="application/json,.json"
+        className="hidden"
+        aria-label="Backup file"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          e.target.value = "";
+          if (f) void restore(f);
+        }}
+      />
+    </div>
+  );
+}
+
+function Import() {
+  const { config, edit } = useDraft();
+  const [address, setAddress] = useState("");
+  const [token, setToken] = useState("");
+  const [leases, setLeases] = useState("no");
+  const [busy, setBusy] = useState(false);
+  const run = async () => {
+    setBusy(true);
+    try {
+      const all = await api<Reservation[]>("POST", "import/technitium", {
+        address,
+        token,
+        leases: leases === "yes",
+      });
+      const nets = config?.networks ?? [];
+      let added = 0;
+      const fits = all.filter(
+        (r) =>
+          nets.some((n) => inside(n.address, r.ip)) &&
+          !nets.some((n) => n.address.split("/")[0] === r.ip) &&
+          !config?.reservations.some((o) => o.mac === r.mac || o.ip === r.ip),
+      );
+      edit((c) => {
+        for (const r of fits) {
+          const used = c.reservations.some(
+            (o) => o.name && o.name.toLowerCase() === r.name.toLowerCase(),
+          );
+          c.reservations.push(used ? { ...r, name: "" } : r);
+        }
+      });
+      added = fits.length;
+      toast.info(
+        `${added} of ${all.length} addresses are in your draft.` +
+          (added < all.length
+            ? " The rest are reserved already or not in your networks."
+            : ""),
+      );
+      setToken("");
+    } catch (e) {
+      toast.error((e as Error).message);
+    }
+    setBusy(false);
+  };
+  return (
+    <form
+      className="grid items-start gap-4 sm:grid-cols-2"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void run();
+      }}
+    >
+      <TextField
+        label="Technitium address"
+        mono
+        value={address}
+        onChange={setAddress}
+        placeholder="192.168.1.1"
+      />
+      <TextField
+        label="API token"
+        type="password"
+        autoComplete="off"
+        value={token}
+        onChange={setToken}
+        hint="Create one in Technitium under Administration, Sessions. It is used once and not stored."
+      />
+      <SelectField
+        label="Take over"
+        value={leases}
+        onChange={setLeases}
+        options={[
+          { value: "no", label: "Reserved addresses" },
+          { value: "yes", label: "Reserved and current addresses" },
+        ]}
+      />
+      <div className="flex items-end sm:h-full sm:pb-0.5">
+        <Button
+          type="submit"
+          variant="outline"
+          disabled={!address || !token || busy}
+        >
+          {busy ? "Reading…" : "Import"}
+        </Button>
+      </div>
+    </form>
   );
 }
 
@@ -195,6 +366,24 @@ export function SettingsPage() {
       </Panel>
       <Panel title="DNS">
         <Dns />
+      </Panel>
+      <Panel
+        title="Time zone"
+        description="Used for schedules, daily totals and data plans."
+      >
+        <Zone />
+      </Panel>
+      <Panel
+        title="Backup"
+        description="The configuration and device names, without your password. A restored backup goes to your draft first."
+      >
+        <Backup />
+      </Panel>
+      <Panel
+        title="Import from Technitium"
+        description="Copies addresses into your reservations. Nothing changes in Technitium."
+      >
+        <Import />
       </Panel>
       <Panel
         title="History"

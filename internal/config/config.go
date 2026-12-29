@@ -8,7 +8,11 @@ import (
 	"net"
 	"net/netip"
 	"regexp"
+	"slices"
+	"sort"
 	"strings"
+	"time"
+	_ "time/tzdata" // the container has no time zone files
 )
 
 const (
@@ -26,6 +30,14 @@ const (
 	ServiceBuiltin  = "builtin"  // served by the bundled dnsmasq
 	ServiceExternal = "external" // another server (Technitium, Pi-hole, …) does it
 	ServiceOff      = "off"
+
+	AtLimitSwitch = "switch" // prefer another connection when the data plan is used up
+	AtLimitStop   = "stop"   // also cut home devices off from this one
+
+	minRate = 64         // kbit/s; below this nothing works at all
+	maxRate = 10_000_000 // kbit/s
+
+	maxLimits = 1000
 )
 
 type Config struct {
@@ -39,6 +51,39 @@ type Config struct {
 	Forwards     []Forward         `json:"forwards"`
 	OpenPorts    []OpenPort        `json:"openPorts"`
 	Blocked      []string          `json:"blocked"` // device ids: a MAC, or "ip:<address>"
+	WANs         []WAN             `json:"wans"`    // internet connections, most wanted first
+	Limits       []Limit           `json:"limits"`
+	Schedules    []Schedule        `json:"schedules"`
+	Timezone     string            `json:"timezone"` // for schedules and data plans; empty is UTC
+}
+
+// WAN holds the owner's wishes for one internet card. Rates are in kbit/s, 0 is no limit.
+type WAN struct {
+	MAC  string `json:"mac"`
+	Name string `json:"name"`
+	Down int    `json:"down"`
+	Up   int    `json:"up"`
+	// MinDown is the slowest acceptable download speed before another connection is used.
+	MinDown  int    `json:"minDown"`
+	DataGB   int    `json:"dataGb"`   // data plan per month, 0 is unlimited
+	ResetDay int    `json:"resetDay"` // 1 to 28
+	AtLimit  string `json:"atLimit"`
+}
+
+// Limit caps the internet speed of a target: "device:<id>" or "network:<id>".
+type Limit struct {
+	Target string `json:"target"`
+	Down   int    `json:"down"`
+	Up     int    `json:"up"`
+}
+
+// Schedule switches the internet off for its targets between From and To.
+type Schedule struct {
+	Name    string   `json:"name"`
+	Targets []string `json:"targets"`
+	Days    []int    `json:"days"` // days on which it starts; 0 is Sunday
+	From    string   `json:"from"` // 21:00
+	To      string   `json:"to"`   // 07:00; earlier than From means the next day
 }
 
 type DNS struct {
@@ -51,7 +96,7 @@ type Network struct {
 	Name   string `json:"name"`
 	Parent string `json:"parent"` // hardware address of the card, so roles survive renames
 	VLAN   int    `json:"vlan"`   // 0 is untagged
-	// Address is the router's own address with prefix, for example 192.168.2.1/24.
+	// Address is the router's own address with prefix, for example 192.168.1.1/24.
 	Address string `json:"address"`
 	Access  string `json:"access"`
 	DHCP    DHCP   `json:"dhcp"`
@@ -117,7 +162,82 @@ func Normalize(c Config) Config {
 	for i := range c.Blocked {
 		c.Blocked[i] = strings.ToLower(c.Blocked[i])
 	}
+	c.WANs = append([]WAN{}, c.WANs...)
+	for i := range c.WANs {
+		w := &c.WANs[i]
+		w.MAC = strings.ToLower(w.MAC)
+		if w.ResetDay == 0 {
+			w.ResetDay = 1
+		}
+		if w.AtLimit == "" {
+			w.AtLimit = AtLimitSwitch
+		}
+	}
+	c.Limits = append([]Limit{}, c.Limits...)
+	c.Schedules = append([]Schedule{}, c.Schedules...)
+	for i := range c.Schedules {
+		c.Schedules[i].Targets = append([]string{}, c.Schedules[i].Targets...)
+		c.Schedules[i].Days = append([]int{}, c.Schedules[i].Days...)
+	}
 	return c
+}
+
+// Links returns every internet card in priority order. Cards without settings come last.
+func (c Config) Links() []WAN {
+	out, seen := []WAN{}, map[string]bool{}
+	for _, w := range c.WANs {
+		if c.Interfaces[w.MAC] == RoleWAN {
+			out, seen[w.MAC] = append(out, w), true
+		}
+	}
+	var rest []string
+	for mac, r := range c.Interfaces {
+		if r == RoleWAN && !seen[mac] {
+			rest = append(rest, mac)
+		}
+	}
+	sort.Strings(rest)
+	for _, mac := range rest {
+		out = append(out, WAN{MAC: mac, ResetDay: 1, AtLimit: AtLimitSwitch})
+	}
+	return out
+}
+
+func (c Config) Location() *time.Location {
+	if l, err := time.LoadLocation(c.Timezone); err == nil {
+		return l
+	}
+	return time.UTC
+}
+
+func minutes(s string) (int, bool) {
+	t, err := time.Parse("15:04", s)
+	return t.Hour()*60 + t.Minute(), err == nil && len(s) == 5
+}
+
+// ActiveAt reports whether the schedule applies at t, read as wall-clock time.
+func (s Schedule) ActiveAt(t time.Time) bool {
+	from, ok1 := minutes(s.From)
+	to, ok2 := minutes(s.To)
+	if !ok1 || !ok2 {
+		return false
+	}
+	now, day := t.Hour()*60+t.Minute(), int(t.Weekday())
+	if from < to {
+		return slices.Contains(s.Days, day) && now >= from && now < to
+	}
+	return slices.Contains(s.Days, day) && now >= from || slices.Contains(s.Days, (day+6)%7) && now < to
+}
+
+// Target splits "device:<id>" or "network:<id>".
+func Target(t string) (kind, id string) { kind, id, _ = strings.Cut(t, ":"); return kind, id }
+
+func validDevice(id string) bool {
+	if ip, ok := strings.CutPrefix(id, "ip:"); ok {
+		_, err := IPv4(ip)
+		return err == nil
+	}
+	return macRE.MatchString(id)
 }
 
 var (
@@ -320,6 +440,87 @@ func (c Config) Validate() error {
 			bad("port %s/%d is both forwarded and open on the router", o.Proto, o.Port)
 		}
 	}
+	if _, err := time.LoadLocation(c.Timezone); err != nil || c.Timezone == "Local" {
+		bad("unknown time zone %q", c.Timezone)
+	}
+	target := func(where, t string) {
+		if kind, id := Target(t); kind == "device" && validDevice(id) || kind == "network" && ids[id] {
+			return
+		}
+		bad("%s: %q is not a device or network", where, t)
+	}
+	rate := func(where string, v int) {
+		if v != 0 && (v < minRate || v > maxRate) {
+			bad("%s: a speed must be between 0.064 and 10000 Mbit/s", where)
+		}
+	}
+	seen := map[string]bool{}
+	for _, w := range c.WANs {
+		label := w.Name
+		if label == "" {
+			label = w.MAC
+		} else if !ValidLabel(w.Name) {
+			bad("connection name %q is not usable", w.Name)
+		}
+		if !macRE.MatchString(w.MAC) || seen[w.MAC] {
+			bad("connection %s: its card is invalid or listed twice", label)
+		}
+		seen[w.MAC] = true
+		rate(label, w.Down)
+		rate(label, w.Up)
+		rate(label, w.MinDown)
+		if w.Down != 0 && w.MinDown > w.Down {
+			bad("%s: the minimum speed is above its own speed limit", label)
+		}
+		if w.DataGB < 0 || w.DataGB > 1_000_000 {
+			bad("%s: the data plan must be between 0 and 1000000 GB", label)
+		}
+		if w.ResetDay < 1 || w.ResetDay > 28 {
+			bad("%s: the reset day must be between 1 and 28", label)
+		}
+		if w.AtLimit != AtLimitSwitch && w.AtLimit != AtLimitStop {
+			bad("%s: unknown action %q for a used-up data plan", label, w.AtLimit)
+		}
+	}
+	seen = map[string]bool{}
+	for _, l := range c.Limits {
+		target("speed limit", l.Target)
+		rate("speed limit", l.Down)
+		rate("speed limit", l.Up)
+		if l.Down == 0 && l.Up == 0 {
+			bad("the speed limit for %s has no speed", l.Target)
+		}
+		if seen[l.Target] {
+			bad("%s has two speed limits", l.Target)
+		}
+		seen[l.Target] = true
+	}
+	if len(c.Limits) > maxLimits {
+		bad("at most %d speed limits are possible", maxLimits)
+	}
+	seen = map[string]bool{}
+	for _, v := range c.Schedules {
+		if !ValidLabel(v.Name) || seen[v.Name] {
+			bad("schedule name %q is not usable or used twice", v.Name)
+		}
+		seen[v.Name] = true
+		if len(v.Targets) == 0 || len(v.Days) == 0 {
+			bad("%s: choose at least one device or network, and one day", v.Name)
+		}
+		for _, t := range v.Targets {
+			target(v.Name, t)
+		}
+		for _, d := range v.Days {
+			if d < 0 || d > 6 {
+				bad("%s: unknown day %d", v.Name, d)
+			}
+		}
+		_, ok1 := minutes(v.From)
+		_, ok2 := minutes(v.To)
+		if !ok1 || !ok2 || v.From == v.To {
+			bad("%s: choose two different times, such as 21:00 and 07:00", v.Name)
+		}
+	}
 	for _, b := range c.Blocked {
 		if ip, ok := strings.CutPrefix(b, "ip:"); ok {
 			if _, err := IPv4(ip); err != nil {
@@ -340,3 +541,5 @@ func (c Config) networkOf(a netip.Addr) *Network {
 	}
 	return nil
 }
+
+func ValidHost(s string) bool { return hostRE.MatchString(s) }

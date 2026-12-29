@@ -3,6 +3,9 @@ import { NavLink, Navigate, Outlet, useLocation } from "react-router";
 import {
   Activity,
   Cable,
+  ChartColumn,
+  Gauge,
+  Globe,
   LayoutGrid,
   LogOut,
   Menu,
@@ -37,7 +40,15 @@ const NAV = [
     label: "Devices",
     icon: MonitorSmartphone,
   },
+  { group: "Monitor", to: "/usage", label: "Data usage", icon: ChartColumn },
   { group: "Monitor", to: "/activity", label: "Activity", icon: Activity },
+  { group: "Configure", to: "/internet", label: "Internet", icon: Globe },
+  {
+    group: "Configure",
+    to: "/limits",
+    label: "Limits & schedules",
+    icon: Gauge,
+  },
   { group: "Configure", to: "/interfaces", label: "Interfaces", icon: Cable },
   {
     group: "Configure",

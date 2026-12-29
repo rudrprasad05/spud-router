@@ -17,6 +17,7 @@ import (
 
 	"github.com/spud/router/internal/config"
 	"github.com/spud/router/internal/events"
+	"github.com/spud/router/internal/monitor"
 	"github.com/spud/router/internal/netstate"
 	"github.com/spud/router/internal/oui"
 	"github.com/vishvananda/netlink"
@@ -318,18 +319,34 @@ func (r *Registry) ResolveNames(ctx context.Context) {
 	}
 }
 
-// Count adds kernel byte counters (by IP). A counter that went down was reset, not reversed.
-func (r *Registry) Count(up, down map[string]uint64, now time.Time) {
+// Moved is what a device sent and received through one internet card since the last count.
+type Moved struct {
+	Device, Card string
+	Up, Down     uint64
+}
+
+// Count adds kernel byte counters. A counter that went down was reset, not reversed.
+func (r *Registry) Count(up, down map[monitor.Flow]uint64, now time.Time) []Moved {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	dt := now.Sub(r.lastAt).Seconds()
 	first := r.lastAt.IsZero()
 	r.lastAt = now
-	delta := func(dir, ip string, v uint64) uint64 {
-		k := dir + ip
+	owner := map[string]*Device{}
+	for _, d := range r.m {
+		d.UpRate, d.DownRate = 0, 0
+		for _, ip := range d.IPs {
+			// An address may still be listed for a device that left. The newest one has it.
+			if o := owner[ip]; o == nil || o.LastSeen < d.LastSeen {
+				owner[ip] = d
+			}
+		}
+	}
+	delta := func(dir string, f monitor.Flow, v uint64) uint64 {
+		k := dir + f.Card + " " + f.IP
 		old, ok := r.last[k]
 		r.last[k] = v
-		if first || (ok && v == old) {
+		if first {
 			return 0
 		}
 		if !ok || v < old {
@@ -337,22 +354,59 @@ func (r *Registry) Count(up, down map[string]uint64, now time.Time) {
 		}
 		return v - old
 	}
-	for _, d := range r.m {
-		var u, dn uint64
-		for _, ip := range d.IPs {
-			if v, ok := up[ip]; ok {
-				u += delta("u", ip, v)
-			}
-			if v, ok := down[ip]; ok {
-				dn += delta("d", ip, v)
-			}
+	sum := map[[2]string]*Moved{}
+	add := func(f monitor.Flow, u, dn uint64) {
+		d := owner[f.IP]
+		if u+dn == 0 || d == nil {
+			return
 		}
 		d.Up += u
 		d.Down += dn
-		if dt > 0 && !first {
-			d.UpRate, d.DownRate = float64(u)/dt, float64(dn)/dt
+		if dt > 0 {
+			d.UpRate += float64(u) / dt
+			d.DownRate += float64(dn) / dt
+		}
+		k := [2]string{d.ID, f.Card}
+		if sum[k] == nil {
+			sum[k] = &Moved{Device: d.ID, Card: f.Card}
+		}
+		sum[k].Up += u
+		sum[k].Down += dn
+	}
+	for f, v := range up {
+		add(f, delta("u", f, v), 0)
+	}
+	for f, v := range down {
+		add(f, 0, delta("d", f, v))
+	}
+	out := make([]Moved, 0, len(sum))
+	for _, m := range sum {
+		out = append(out, *m)
+	}
+	return out
+}
+
+// Addresses returns the current addresses of one device.
+func (r *Registry) Addresses(id string) []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if d := r.m[id]; d != nil {
+		return append([]string{}, d.IPs...)
+	}
+	return nil
+}
+
+// Names returns the names the owner gave.
+func (r *Registry) Names() map[string]string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := map[string]string{}
+	for id, d := range r.m {
+		if d.Name != "" {
+			out[id] = d.Name
 		}
 	}
+	return out
 }
 
 func (r *Registry) list() []Device {

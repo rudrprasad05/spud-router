@@ -5,7 +5,7 @@ VERSION ?= dev
 LDFLAGS := -s -w -X main.version=$(VERSION)
 UI_DIST := internal/webui/dist
 
-.PHONY: help setup dev-web ui fmt check test test-net build build-linux image
+.PHONY: help setup dev-web ui fmt check test test-net test-image build build-linux image
 
 help:
 	@printf '%s\n' "make setup     install dashboard dependencies" \
@@ -13,6 +13,7 @@ help:
 	 "make check     gofmt, vet, type-check, eslint, script syntax" \
 	 "make test      unit tests and updater tests (no root)" \
 	 "make test-net  end-to-end routing tests in private network namespaces (no root)" \
+	 "make test-image  the real container, fresh or as an update with OLD=<image>" \
 	 "make dev-web   dashboard dev server; proxies /api to 127.0.0.1:8480" \
 	 "make image     container image spudrouter:dev"
 
@@ -34,7 +35,10 @@ fmt:
 check:
 	@test -z "$$(gofmt -l cmd internal)" || { echo "run make fmt"; exit 1; }
 	go vet ./...
+	scripts/check-private.sh
 	bash -n scripts/test-netns.sh
+	bash -n scripts/test-wan.sh
+	bash -n scripts/test-image.sh
 	bash -n scripts/test-update.sh
 	bash -n deploy/install.sh
 	bash -n deploy/spudrouter-update
@@ -46,6 +50,9 @@ test:
 
 test-net:
 	scripts/test-netns.sh
+
+test-image: image
+	scripts/test-image.sh
 
 build: ui
 	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o bin/spudrouter ./cmd/spudrouter

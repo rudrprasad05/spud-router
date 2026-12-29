@@ -20,6 +20,9 @@ import { InterfacesPage } from "@/pages/interfaces";
 import { NetworksPage } from "@/pages/networks";
 import { FirewallPage } from "@/pages/firewall";
 import { SettingsPage } from "@/pages/settings";
+import { InternetPage } from "@/pages/internet";
+import { LimitsPage } from "@/pages/limits";
+import { UsagePage } from "@/pages/usage";
 import { NotFoundPage } from "@/pages/not-found";
 
 const onError = (e: Error) => {
@@ -42,6 +45,9 @@ const router = createBrowserRouter([
       { path: "/interfaces", element: <InterfacesPage /> },
       { path: "/networks", element: <NetworksPage /> },
       { path: "/firewall", element: <FirewallPage /> },
+      { path: "/internet", element: <InternetPage /> },
+      { path: "/limits", element: <LimitsPage /> },
+      { path: "/usage", element: <UsagePage /> },
       { path: "/settings", element: <SettingsPage /> },
       { path: "*", element: <NotFoundPage /> },
     ],

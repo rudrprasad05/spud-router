@@ -20,6 +20,8 @@ import (
 	"github.com/spud/router/internal/events"
 	"github.com/spud/router/internal/monitor"
 	"github.com/spud/router/internal/netstate"
+	"github.com/spud/router/internal/usage"
+	"github.com/spud/router/internal/wan"
 	"github.com/spud/router/internal/webui"
 )
 
@@ -34,6 +36,8 @@ type Server struct {
 	Auth    *auth.Auth
 	Log     *events.Log
 	Hosts   []string // extra names the panel may be opened under
+	WAN     *wan.Manager
+	Usage   *usage.Store
 	scan    atomic.Bool
 }
 
@@ -144,6 +148,7 @@ func (s *Server) Handler() http.Handler {
 		}
 		reply(w, 202, struct{}{})
 	})
+	s.internet(prv)
 	prv.HandleFunc("POST /api/dhcp-probe", func(w http.ResponseWriter, r *http.Request) {
 		var b struct{ Interface string }
 		if !body(w, r, &b) {

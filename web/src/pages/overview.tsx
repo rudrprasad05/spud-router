@@ -29,6 +29,7 @@ import {
   useInterfaces,
   useStatus,
   useTraffic,
+  useWan,
 } from "@/lib/api";
 import { formatRate, formatUptime } from "@/lib/format";
 import { RelTime } from "@/components/kana/time";
@@ -41,10 +42,8 @@ function Traffic() {
   const ifs = useInterfaces().data;
   const traffic = useTraffic(range);
   const cards = (ifs ?? []).filter((i) => traffic.data?.rx[i.name]);
-  // The internet card in use is the one with the lowest route metric.
-  const wan = cards
-    .filter((i) => i.role === "wan" && i.gateway)
-    .sort((a, b) => a.metric - b.metric)[0];
+  const active = useWan().data?.find((w) => w.active)?.interface;
+  const wan = cards.find((i) => i.name === active);
   const name = cards.some((c) => c.name === pick)
     ? pick
     : (wan ?? cards[0])?.name;
@@ -116,16 +115,13 @@ function Traffic() {
 export function OverviewPage() {
   const status = useStatus();
   const devices = useDevices().data;
-  const ifs = useInterfaces().data;
   const config = useConfig().data;
   const events = useEvents().data;
   const go = useNavigate();
   const s = status.data;
-  const wans = (ifs ?? []).filter((i) => i.role === "wan");
-  const active = wans
-    .filter((w) => w.up && w.gateway)
-    .sort((a, b) => a.metric - b.metric)[0];
-  const lat = s?.latency.find((l) => l.interface === active?.name);
+  const wans = useWan().data;
+  const active = wans?.find((w) => w.active);
+  const lat = s?.latency.find((l) => l.interface === active?.interface);
   const online = devices?.filter((d) => d.online && !d.repeater);
   const fresh = devices?.filter((d) => !d.known).length ?? 0;
   const top = [...(online ?? [])]
@@ -133,15 +129,19 @@ export function OverviewPage() {
     .slice(0, 6)
     .filter((d) => d.downRate + d.upRate > 0);
   const managed = s?.mode === "managed";
-  const internet = !active
-    ? { tone: "destructive" as const, text: "No link" }
-    : !lat
-      ? { tone: undefined, text: "Checking" }
-      : lat.loss >= 100
+  const internet = !wans
+    ? { tone: undefined, text: "…" }
+    : !active
+      ? { tone: "destructive" as const, text: "No link" }
+      : !active.internet
         ? { tone: "destructive" as const, text: "Offline" }
-        : lat.loss > 5
-          ? { tone: "warning" as const, text: "Unstable" }
-          : { tone: "success" as const, text: "Online" };
+        : !lat
+          ? { tone: undefined, text: "Checking" }
+          : lat.loss >= 100
+            ? { tone: "destructive" as const, text: "Offline" }
+            : lat.loss > 5
+              ? { tone: "warning" as const, text: "Unstable" }
+              : { tone: "success" as const, text: "Online" };
   return (
     <Page wide>
       <PageHeader
@@ -187,9 +187,10 @@ export function OverviewPage() {
           tone={internet.tone}
           hint={
             active
-              ? `${active.name}${lat && lat.loss < 100 ? ` · ${lat.ms.toFixed(0)} ms · ${lat.loss.toFixed(0)}% loss` : ""}`
+              ? `Through ${active.name}${lat && lat.loss < 100 ? ` · ${lat.ms.toFixed(0)} ms · ${lat.loss.toFixed(0)}% loss` : ""}`
               : "No connected card has a route to the internet"
           }
+          onClick={() => go("/internet")}
         />
         <StatCard
           label="Devices online"

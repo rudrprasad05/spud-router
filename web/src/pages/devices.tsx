@@ -12,7 +12,7 @@ import {
 import { SpecList } from "@/components/kana/spec";
 import { StatusBadge, ToneBadge } from "@/components/kana/status";
 import { RelTime } from "@/components/kana/time";
-import { TextField } from "@/components/field";
+import { SpeedField, TextField } from "@/components/field";
 import { Button } from "@/components/ui/button";
 import {
   Sheet,
@@ -27,6 +27,7 @@ import {
   deviceName,
   inside,
   ipToInt,
+  setLimit,
   useDevices,
   type Config,
   type Device,
@@ -84,6 +85,10 @@ function DeviceSheet({
   );
   const [name, setName] = useState(device.name);
   const [ip, setIp] = useState(reserved?.ip ?? "");
+  const target = `device:${device.id}`;
+  const limit = config?.limits.find((l) => l.target === target);
+  const [down, setDown] = useState(limit?.down ?? 0);
+  const [up, setUp] = useState(limit?.up ?? 0);
   const [busy, setBusy] = useState(false);
   const network = config?.networks.find((n) => inside(n.address, ip));
   const taken = config?.reservations.find(
@@ -106,6 +111,8 @@ function DeviceSheet({
         await api("PATCH", `devices/${encodeURIComponent(device.id)}`, {
           name: name.trim(),
         });
+      const slower = down !== (limit?.down ?? 0) || up !== (limit?.up ?? 0);
+      if (slower) edit((c) => setLimit(c, { target, down, up }));
       if (canReserve && ip !== (reserved?.ip ?? "")) {
         edit((c) => {
           const label = reserved?.name || slug(name || device.host);
@@ -125,7 +132,11 @@ function DeviceSheet({
         toast.info(
           "The reservation is in your draft. Review it to make it live.",
         );
-      } else toast.success("Saved");
+      } else if (slower)
+        toast.info(
+          "The speed limit is in your draft. Review it to make it live.",
+        );
+      else toast.success("Saved");
       await devices.refetch();
       onClose();
     } catch (e) {
@@ -185,6 +196,20 @@ function DeviceSheet({
             >
               Reserve {device.ips[0]}
             </Button>
+          ) : null}
+          {!device.repeater ? (
+            <div className="grid grid-cols-2 items-start gap-3">
+              <SpeedField
+                label="Download limit (Mbit/s)"
+                kbit={down}
+                onChange={setDown}
+              />
+              <SpeedField
+                label="Upload limit (Mbit/s)"
+                kbit={up}
+                onChange={setUp}
+              />
+            </div>
           ) : null}
           <SpecList
             items={[

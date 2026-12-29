@@ -20,8 +20,28 @@ const Table = "spudrouter"
 // Resolved is a config with hardware addresses mapped to the interface names in use now.
 type Resolved struct {
 	Config config.Config
-	WAN    []string
+	WAN    []string // connected internet cards, sorted by name
+	Links  []Link   // the same cards with their settings, in priority order
 	Nets   []Net
+	Live   Runtime
+}
+
+// Link is a connected internet card.
+type Link struct {
+	config.WAN
+	Interface string
+	Gateway   string
+	Subnet    string // its own network, for example 203.0.113.0/24
+	Address   string
+}
+
+// Runtime is what changes without the owner editing anything: the connection in use, and who
+// is cut off right now. It is kept on disk so a restart does not forget it.
+type Runtime struct {
+	Active  string              `json:"active"`  // internet card in use; empty leaves the host's own choice
+	Stopped []string            `json:"stopped"` // internet cards whose data plan is used up
+	Paused  []string            `json:"paused"`  // targets a schedule cuts off now
+	Devices map[string][]string `json:"devices"` // addresses of devices named in limits, schedules and blocks
 }
 
 type Net struct {
@@ -48,8 +68,12 @@ func quoted(names []string) string {
 	return strings.Join(q, ", ")
 }
 
-func set(b *strings.Builder, name, typ string, elems []string) {
-	fmt.Fprintf(b, "\tset %s {\n\t\ttype %s\n", name, typ)
+func set(b *strings.Builder, name, typ string, elems []string, kind ...string) {
+	k := "set"
+	if len(kind) > 0 {
+		k = kind[0]
+	}
+	fmt.Fprintf(b, "\t%s %s {\n\t\ttype %s\n", k, name, typ)
 	if len(elems) > 0 {
 		fmt.Fprintf(b, "\t\telements = { %s }\n", strings.Join(elems, ", "))
 	}
@@ -87,9 +111,18 @@ func NFT(r Resolved) string {
 	set(&b, "lan", "ifname", names(lans))
 	set(&b, "blocked_mac", "ether_addr", macs)
 	set(&b, "blocked_ip", "ipv4_addr", ips)
-	for _, s := range []string{"up", "down"} {
-		p("\tset %s {\n\t\ttype ipv4_addr\n\t\tsize 8192\n\t\tflags dynamic\n\t}", s)
+	for _, l := range liveSets(r) {
+		if l.typ == "ipv4_addr : classid" {
+			set(&b, l.name, l.typ, l.elems, "map")
+		} else {
+			set(&b, l.name, l.typ, l.elems)
+		}
 	}
+	for _, s := range []string{"up", "down"} {
+		p("\tset %s {\n\t\ttype ifname . ipv4_addr\n\t\tsize 16384\n\t\tflags dynamic\n\t}", s)
+	}
+
+	marks(&b, r)
 
 	p("\tchain input {\n\t\ttype filter hook input priority filter - 5; policy accept;")
 	p("\t\tiifname @lan ether saddr @blocked_mac drop")
@@ -123,14 +156,26 @@ func NFT(r Resolved) string {
 	p("\t\tiifname @lan ether saddr @blocked_mac drop")
 	p("\t\tiifname @lan ip saddr @blocked_ip drop")
 	p("\t\toifname @lan ip daddr @blocked_ip drop")
+	// Schedules and used-up data plans must also end connections that are open already.
+	p("\t\toifname @wan ether saddr @paused_mac drop")
+	p("\t\toifname @wan ip saddr @paused_ip drop")
+	p("\t\tiifname @wan ip daddr @paused_ip drop")
+	p("\t\tiifname @paused_net oifname @wan drop")
+	p("\t\tiifname @wan oifname @paused_net drop")
+	p("\t\toifname @stopped_wan drop")
+	p("\t\tiifname @stopped_wan drop")
 	p("\t\tct state established,related accept")
 	p("\t\tiifname @wan ct state invalid drop")
 	// Port forwards, and container ports the owner published with Docker.
 	p("\t\tiifname @wan ct status dnat accept")
 	p("\t\tiifname @wan oifname @lan counter drop")
+	hair := len(r.Config.Forwards) > 0 && len(subnets) > 0
 	for _, n := range r.Nets {
 		switch n.Access {
 		case config.AccessInternet:
+			if hair { // a forwarded port is public, so guests may use it too
+				p("\t\tiifname %q ct status dnat ct original ip daddr @wan_ip accept", n.Link)
+			}
 			p("\t\tiifname %q oifname @wan accept", n.Link)
 			p("\t\tiifname %q counter drop", n.Link)
 		case config.AccessIsolated:
@@ -141,17 +186,26 @@ func NFT(r Resolved) string {
 
 	// Runs after every filter, so only traffic that really passed is counted.
 	p("\tchain account {\n\t\ttype filter hook forward priority filter + 10; policy accept;")
-	p("\t\tiifname @lan oifname @wan update @up { ip saddr counter }")
-	p("\t\tiifname @wan oifname @lan update @down { ip daddr counter }\n\t}")
+	p("\t\tiifname @lan oifname @wan update @up { oifname . ip saddr counter }")
+	p("\t\tiifname @wan oifname @lan update @down { iifname . ip daddr counter }")
+	classify(p, r)
+	p("\t}")
 
 	p("\tchain dstnat {\n\t\ttype nat hook prerouting priority dstnat - 5; policy accept;")
 	for _, f := range r.Config.Forwards {
 		p("\t\tiifname @wan %s dport %d dnat ip to %s:%d", f.Proto, f.Port, f.ToIP, f.ToPort)
+		if hair {
+			p("\t\tiifname @lan ip daddr @wan_ip %s dport %d dnat ip to %s:%d", f.Proto, f.Port, f.ToIP, f.ToPort)
+		}
 	}
 	p("\t}")
 	p("\tchain srcnat {\n\t\ttype nat hook postrouting priority srcnat - 5; policy accept;")
 	if len(subnets) > 0 {
 		p("\t\tip saddr { %s } oifname @wan masquerade", strings.Join(subnets, ", "))
+	}
+	if hair {
+		// Without this the device would answer its neighbour directly, from the wrong address.
+		p("\t\toifname @lan ct status dnat ct original ip daddr @wan_ip ip saddr { %s } masquerade", strings.Join(subnets, ", "))
 	}
 	p("\t}\n}")
 	return b.String()

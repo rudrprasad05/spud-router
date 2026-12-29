@@ -29,9 +29,11 @@ type Interface struct {
 	Addresses []string `json:"addresses"`
 	Gateway   string   `json:"gateway"`
 	Metric    int      `json:"metric"`
-	RxBytes   uint64   `json:"rxBytes"`
-	TxBytes   uint64   `json:"txBytes"`
-	Errors    uint64   `json:"errors"`
+	// HasDefault is set when the host routes the internet through this card.
+	HasDefault bool   `json:"hasDefault"`
+	RxBytes    uint64 `json:"rxBytes"`
+	TxBytes    uint64 `json:"txBytes"`
+	Errors     uint64 `json:"errors"`
 	// Suggested is what the card looks like from its routes; Role is what is configured, else Suggested.
 	Suggested string `json:"suggested"`
 	Role      string `json:"role"`
@@ -141,7 +143,7 @@ func List(cfg config.Config) ([]Interface, error) {
 		}
 		g, hasGW := gws[a.Index]
 		if hasGW {
-			i.Gateway, i.Metric = g.ip, g.metric
+			i.Gateway, i.Metric, i.HasDefault = g.ip, g.metric, true
 		}
 		if i.Physical() {
 			switch {
@@ -211,4 +213,30 @@ func Connections() (used, limit int, ok bool) {
 	used, _ = strconv.Atoi(strings.TrimSpace(string(u)))
 	limit, _ = strconv.Atoi(strings.TrimSpace(string(m)))
 	return used, limit, true
+}
+
+// StrictPaths lists the cards on which the kernel drops packets that arrive from an address it
+// would not answer through the same card.
+func StrictPaths(names []string) []string {
+	read := func(n string) string {
+		b, _ := os.ReadFile("/proc/sys/net/ipv4/conf/" + n + "/rp_filter")
+		return strings.TrimSpace(string(b))
+	}
+	var out []string
+	for _, n := range names { // the kernel uses the higher of both values
+		if max(read("all"), read(n)) == "1" {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+// Counter reads a card's received or sent bytes.
+func Counter(name string, rx bool) uint64 {
+	f := "statistics/tx_bytes"
+	if rx {
+		f = "statistics/rx_bytes"
+	}
+	n, _ := strconv.ParseUint(readSys(name, f), 10, 64)
+	return n
 }

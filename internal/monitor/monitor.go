@@ -127,9 +127,12 @@ func (m *Monitor) Series(long bool) Series {
 	return out
 }
 
-// Counters reads bytes per home address from our firewall table. It is empty in observe mode.
-func Counters(ctx context.Context) (up, down map[string]uint64, ok bool) {
-	read := func(set string) (map[string]uint64, bool) {
+// Flow is traffic between one internet card and one home address.
+type Flow struct{ Card, IP string }
+
+// Counters reads bytes per flow from our firewall table. It is empty in observe mode.
+func Counters(ctx context.Context) (up, down map[Flow]uint64, ok bool) {
+	read := func(set string) (map[Flow]uint64, bool) {
 		c, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 		b, err := exec.CommandContext(c, "nft", "-j", "list", "set", "inet", render.Table, set).Output()
@@ -143,13 +146,15 @@ func Counters(ctx context.Context) (up, down map[string]uint64, ok bool) {
 	return u, d, ok1 && ok2
 }
 
-func parseSet(b []byte) (map[string]uint64, bool) {
+func parseSet(b []byte) (map[Flow]uint64, bool) {
 	var doc struct {
 		Nftables []struct {
 			Set *struct {
 				Elem []struct {
 					Elem struct {
-						Val     string `json:"val"`
+						Val struct {
+							Concat []string `json:"concat"`
+						} `json:"val"`
 						Counter struct {
 							Bytes uint64 `json:"bytes"`
 						} `json:"counter"`
@@ -161,11 +166,13 @@ func parseSet(b []byte) (map[string]uint64, bool) {
 	if json.Unmarshal(b, &doc) != nil {
 		return nil, false
 	}
-	out := map[string]uint64{}
+	out := map[Flow]uint64{}
 	for _, n := range doc.Nftables {
 		if n.Set != nil {
 			for _, e := range n.Set.Elem {
-				out[e.Elem.Val] = e.Elem.Counter.Bytes
+				if c := e.Elem.Val.Concat; len(c) == 2 {
+					out[Flow{c[0], c[1]}] = e.Elem.Counter.Bytes
+				}
 			}
 		}
 	}
@@ -173,15 +180,16 @@ func parseSet(b []byte) (map[string]uint64, bool) {
 }
 
 // Probe pings target through one interface and records the result.
-func (m *Monitor) Probe(ifname, target string) {
-	ms, err := ping(ifname, target, 2*time.Second)
+func (m *Monitor) Probe(ifname, target string) (float64, error) {
+	ms, err := ping(ifname, target, 1500*time.Millisecond)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	l := m.latency[ifname]
 	if l == nil {
-		l = &Latency{Interface: ifname, Target: target}
+		l = &Latency{Interface: ifname}
 		m.latency[ifname] = l
 	}
+	l.Target = target
 	l.At = time.Now().Unix()
 	l.results = append(l.results, err == nil)
 	if len(l.results) > 30 {
@@ -197,6 +205,7 @@ func (m *Monitor) Probe(ifname, target string) {
 		}
 	}
 	l.Loss = 100 * float64(lost) / float64(len(l.results))
+	return ms, err
 }
 
 // Latencies returns results no older than a minute.

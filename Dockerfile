@@ -1,6 +1,6 @@
 # The binary is built first (make build-linux, or CI), so this image needs no compiler.
 FROM alpine:3.22
-RUN apk add --no-cache nftables dnsmasq
+RUN apk add --no-cache nftables dnsmasq iproute2-tc
 ARG TARGETARCH
 COPY bin/linux-${TARGETARCH}/spudrouter /usr/local/bin/spudrouter
 VOLUME /data

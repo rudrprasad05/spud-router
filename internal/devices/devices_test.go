@@ -2,6 +2,7 @@ package devices
 
 import (
 	"fmt"
+	"github.com/spud/router/internal/monitor"
 	"net/netip"
 	"testing"
 	"time"
@@ -25,9 +26,9 @@ func nb(mac, ip string) neighbor {
 func TestMerge(t *testing.T) {
 	r := open(t)
 	now := time.Now()
-	r.merge([]neighbor{nb("bc:24:11:00:00:01", "192.168.2.3")}, map[string]string{"192.168.2.3": "nas"}, now)
-	r.merge([]neighbor{nb("bc:24:11:00:00:01", "192.168.2.3"), nb("7a:98:9f:00:00:02", "192.168.2.9")}, nil, now)
-	a, b := r.m["bc:24:11:00:00:01"], r.m["7a:98:9f:00:00:02"]
+	r.merge([]neighbor{nb("00:00:5e:00:53:01", "192.168.70.3")}, map[string]string{"192.168.70.3": "nas"}, now)
+	r.merge([]neighbor{nb("00:00:5e:00:53:01", "192.168.70.3"), nb("02:00:5e:30:00:02", "192.168.70.9")}, nil, now)
+	a, b := r.m["00:00:5e:00:53:01"], r.m["02:00:5e:30:00:02"]
 	if !a.Known || a.Host != "nas" || a.Vendor == "" {
 		t.Errorf("first inventory: %+v", a)
 	}
@@ -45,13 +46,13 @@ func TestRepeater(t *testing.T) {
 	const mac = "02:00:5e:10:00:01"
 	var ns []neighbor
 	for i := range 4 {
-		ns = append(ns, nb(mac, fmt.Sprintf("192.168.2.%d", 117+i)))
+		ns = append(ns, nb(mac, fmt.Sprintf("192.168.70.%d", 117+i)))
 	}
 	r.merge(ns, nil, time.Now())
 	if d := r.m[mac]; !d.Repeater || len(d.IPs) != 0 {
 		t.Errorf("%+v", d)
 	}
-	if d := r.m["ip:192.168.2.118"]; d == nil || d.Via != mac {
+	if d := r.m["ip:192.168.70.118"]; d == nil || d.Via != mac {
 		t.Errorf("%+v", d)
 	}
 	r.merge(ns[:1], nil, time.Now())
@@ -63,10 +64,10 @@ func TestRepeater(t *testing.T) {
 func TestCount(t *testing.T) {
 	r := open(t)
 	now := time.Now()
-	r.merge([]neighbor{nb("bc:24:11:00:00:01", "192.168.2.3")}, nil, now)
-	d := r.m["bc:24:11:00:00:01"]
+	r.merge([]neighbor{nb("00:00:5e:00:53:01", "192.168.70.3")}, nil, now)
+	d := r.m["00:00:5e:00:53:01"]
 	at := func(s int, v uint64) {
-		r.Count(map[string]uint64{"192.168.2.3": v}, nil, now.Add(time.Duration(s)*time.Second))
+		r.Count(map[monitor.Flow]uint64{{Card: "wan0", IP: "192.168.70.3"}: v}, nil, now.Add(time.Duration(s)*time.Second))
 	}
 	at(0, 1000) // baseline: may include traffic counted before a restart
 	at(10, 1500)

@@ -1,4 +1,4 @@
-import { useId } from "react";
+import { useId, useState } from "react";
 import { Input, Label } from "@/components/ui/input";
 import {
   Select,
@@ -82,5 +82,41 @@ export function SelectField({
       </Select>
       {hint ? <p className="text-xs text-muted-foreground">{hint}</p> : null}
     </div>
+  );
+}
+
+/** A speed in Mbit/s for people, kbit/s for the router. Empty is no limit. */
+export function SpeedField({
+  label,
+  hint,
+  kbit,
+  onChange,
+  empty = "No limit",
+}: {
+  label: string;
+  empty?: string;
+  hint?: React.ReactNode;
+  kbit: number;
+  onChange: (kbit: number) => void;
+}) {
+  const [text, setText] = useState<string | null>(null);
+  const shown = text ?? (kbit ? String(kbit / 1000) : "");
+  const bad = shown !== "" && !/^\d+([.,]\d{0,3})?$/.test(shown);
+  return (
+    <TextField
+      label={label}
+      mono
+      inputMode="decimal"
+      placeholder={empty}
+      value={shown}
+      hint={hint}
+      error={bad ? "Enter a number, such as 25 or 1.5." : undefined}
+      onChange={(v) => {
+        setText(v);
+        if (v === "" || /^\d+([.,]\d{0,3})?$/.test(v))
+          onChange(Math.round(Number(v.replace(",", ".")) * 1000));
+      }}
+      onBlur={() => !bad && setText(null)}
+    />
   );
 }

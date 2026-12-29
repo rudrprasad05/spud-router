@@ -91,3 +91,9 @@ export function formatDuration(seconds: number | null | undefined): string {
 }
 /** Unix seconds -> ms for RelTime and friends. */
 export const fromUnix = (s: number | null | undefined) => (s ? s * 1000 : null);
+/** kbit/s to "25 Mbit/s". */
+export const formatSpeed = (kbit: number) =>
+  `${Number((kbit / 1000).toFixed(kbit < 10_000 ? 2 : 0))} Mbit/s`;
+/** Data plans are sold in decimal GB. */
+export const formatGB = (bytes: number) =>
+  `${(bytes / 1e9).toFixed(bytes < 1e10 ? 2 : 1)} GB`;

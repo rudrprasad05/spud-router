@@ -30,7 +30,12 @@ jobs:
       - name: End-to-end routing in private namespaces
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq nftables dnsmasq-base uidmap
+          sudo apt-get install -y -qq nftables dnsmasq-base uidmap iproute2
+          # The runner's kernel keeps the queue modules in a separate package.
+          sudo modprobe -a sch_cake sch_htb sch_ingress ifb act_mirred cls_matchall 2>/dev/null || {
+            sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)"
+            sudo modprobe -a sch_cake sch_htb sch_ingress ifb act_mirred cls_matchall
+          }
           # Ubuntu blocks unprivileged user namespaces by default.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           make test-net
@@ -38,6 +43,10 @@ jobs:
       - run: go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...
       - run: npm audit --omit=dev --audit-level=high
         working-directory: web
+      - name: Image takes over and leaves again with the permissions it gets
+        run: |
+          docker build -t spudrouter:dev .
+          scripts/test-image.sh
       - name: Image starts healthy in both modes
         run: |
           docker build -t spudrouter:ci .
@@ -50,3 +59,4 @@ jobs:
           done
           docker exec spudrouter dnsmasq --version | head -n 1
           docker exec spudrouter nft list tables
+          docker exec spudrouter tc -V
