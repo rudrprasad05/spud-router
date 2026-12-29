@@ -10,12 +10,14 @@ import { ToneBadge } from "@/components/kana/status";
 import { RelTime } from "@/components/kana/time";
 import { useEvents, type Event } from "@/lib/api";
 
-const KINDS: Record<string, string> = {
+export const KINDS: Record<string, string> = {
   device: "Device",
   card: "Network card",
   config: "Configuration",
   service: "Service",
   security: "Security",
+  internet: "Internet",
+  schedule: "Pauses",
 };
 const level = (e: Event) =>
   e.level === "error" ? (

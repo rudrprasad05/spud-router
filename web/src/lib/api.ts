@@ -24,20 +24,95 @@ export type Forward = {
   name: string;
   proto: string;
   port: number;
+  /** Last port of a range, or 0. */
+  portEnd: number;
   toIp: string;
   toPort: number;
+  /** Empty is everybody. */
+  source: string;
+  off: boolean;
 };
+/** `to` is a network, "internet" or "router". */
+export type Rule = {
+  name: string;
+  action: "allow" | "deny";
+  from: string;
+  fromIp: string;
+  to: string;
+  toIp: string;
+  proto: string;
+  ports: string;
+  off: boolean;
+};
+export type Exposure = {
+  ports: {
+    proto: string;
+    port: number;
+    last: number;
+    kind: "container" | "forward" | "router";
+    to: string;
+    name: string;
+    open: boolean;
+    source: string;
+  }[];
+  readable: boolean;
+  /** Name of the connection that has another router in front of it. */
+  shared: string;
+};
+export type Pauses = { byHand: Record<string, number>; now: string[] };
+export type ApiKey = {
+  id: string;
+  name: string;
+  write: boolean;
+  created: number;
+  used: number;
+};
+export type Notify = {
+  settings: {
+    kinds: string[];
+    warnings: boolean;
+    ntfy: string;
+    ntfyKey: string;
+    telegram: string;
+    chat: string;
+    webhook: string;
+    smtp: string;
+    user: string;
+    password: string;
+    from: string;
+    to: string;
+  };
+  problem: string;
+};
+export type PublicName = {
+  name: string;
+  provider: string;
+  secret: string;
+  ip: string;
+  at: number;
+  error: string;
+};
+export type Hop = { ttl: number; address: string; ms: number };
 export type OpenPort = { name: string; proto: string; port: number };
 export type Config = {
   revision: number;
   mode: "observe" | "managed";
   domain: string;
-  dns: { mode: "builtin" | "external"; upstreams: string[] };
+  dns: {
+    mode: "builtin" | "external";
+    upstreams: string[];
+    records: { name: string; ip: string }[];
+    zones: { domain: string; server: string }[];
+  };
   interfaces: Record<string, Role>;
   networks: Network[];
   reservations: Reservation[];
   forwards: Forward[];
   openPorts: OpenPort[];
+  rules: Rule[];
+  closeContainers: boolean;
+  containerPorts: OpenPort[];
+  askNew: boolean;
   blocked: string[];
   wans: Wan[];
   limits: Limit[];
@@ -205,11 +280,18 @@ export async function signIn(path: string, body: unknown) {
 }
 
 /** Saves a file that only a signed-in browser may read. */
-export async function download(path: string, name: string) {
+export async function download(path: string, name: string, body?: unknown) {
   const r = await fetch(`/api/${path}`, {
-    headers: { "X-Spudrouter-Key": key() },
+    method: body === undefined ? "GET" : "POST",
+    headers: { "X-Spudrouter": "1", "X-Spudrouter-Key": key() },
+    body: body === undefined ? undefined : JSON.stringify(body),
   });
-  if (!r.ok) throw new ApiError(r.status, "The file cannot be downloaded.");
+  if (!r.ok)
+    throw new ApiError(
+      r.status,
+      (await r.json().catch(() => null))?.error ??
+        "The file cannot be downloaded.",
+    );
   const a = document.createElement("a");
   a.href = URL.createObjectURL(await r.blob());
   a.download = name;
@@ -265,6 +347,11 @@ export const useUsage = (days: number) =>
     queryFn: () => api<Usage>("GET", `usage?days=${days}`),
     refetchInterval: 15_000,
   });
+export const usePauses = () => useQuery(get<Pauses>("pauses", 6000));
+export const useExposure = () => useQuery(get<Exposure>("exposure", 15_000));
+export const useKeys = () => useQuery(get<ApiKey[]>("keys", false));
+export const useNotify = () => useQuery(get<Notify>("notify", false));
+export const usePublicNames = () => useQuery(get<PublicName[]>("ddns", 15_000));
 export const useRevisions = () =>
   useQuery(get<Revision[]>("revisions", 30_000));
 export const useTraffic = (range: string) =>
@@ -303,6 +390,17 @@ export function setLimit(c: Config, l: Limit) {
   c.limits = c.limits.filter((x) => x.target !== l.target);
   if (l.down || l.up) c.limits.push(l);
 }
+
+/** A port or range from text such as "80" or "8000-8010". */
+export function portRange(s: string): [number, number] | null {
+  const m = /^(\d{1,5})(?:\s*-\s*(\d{1,5}))?$/.exec(s.trim());
+  if (!m) return null;
+  const a = Number(m[1]);
+  const b = Number(m[2] ?? m[1]);
+  return a >= 1 && b <= 65535 && a <= b ? [a, b] : null;
+}
+export const validPorts = (s: string) =>
+  s.split(",").every((p) => !p.trim() || portRange(p));
 
 export const deviceName = (d: Device) =>
   d.name ||

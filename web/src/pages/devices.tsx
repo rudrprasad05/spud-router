@@ -14,6 +14,7 @@ import { StatusBadge, ToneBadge } from "@/components/kana/status";
 import { RelTime } from "@/components/kana/time";
 import { SelectField, SpeedField, TextField } from "@/components/field";
 import { Button } from "@/components/ui/button";
+import { Switch } from "@/components/ui/switch";
 import {
   Sheet,
   SheetContent,
@@ -29,23 +30,26 @@ import {
   ipToInt,
   setLimit,
   useDevices,
+  usePauses,
   type Config,
   type Device,
 } from "@/lib/api";
 import { useDraft } from "@/lib/draft";
 import { formatBytes, formatRate, shortAge } from "@/lib/format";
 
-const state = (d: Device, blocked: boolean) =>
+const state = (d: Device, blocked: boolean, paused: boolean) =>
   blocked
     ? { tone: "destructive" as const, label: "Blocked" }
-    : d.online
-      ? { tone: "success" as const, label: "Online" }
-      : {
-          tone: "muted" as const,
-          label: d.lastSeen
-            ? `Offline · ${shortAge(d.lastSeen * 1000)}`
-            : "Not confirmed",
-        };
+    : paused
+      ? { tone: "warning" as const, label: "Paused" }
+      : d.online
+        ? { tone: "success" as const, label: "Online" }
+        : {
+            tone: "muted" as const,
+            label: d.lastSeen
+              ? `Offline · ${shortAge(d.lastSeen * 1000)}`
+              : "Not confirmed",
+          };
 
 const slug = (s: string) =>
   s
@@ -276,6 +280,18 @@ export function DevicesPage() {
   const [open, setOpen] = useState<string | null>(null);
   const selected = q.data?.find((d) => d.id === open);
   const managed = config?.mode === "managed";
+  const pauses = usePauses();
+  const paused = useMemo(() => new Set(pauses.data?.now), [pauses.data]);
+  const act = async (path: string, body: unknown, done: string) => {
+    try {
+      await api("POST", path, body);
+      toast.success(done);
+    } catch (e) {
+      toast.error((e as Error).message);
+    }
+    await Promise.all([q.refetch(), pauses.refetch()]);
+  };
+  const waiting = q.data?.filter((d) => !d.known && !d.via) ?? [];
   const blocked = useMemo(() => new Set(config?.blocked), [config]);
   const reserved = useMemo(
     () => new Set(config?.reservations.map((r) => r.ip)),
@@ -308,7 +324,9 @@ export function DevicesPage() {
         header: "State",
         accessorFn: (d) => (d.online ? 1 : 0),
         cell: ({ row: { original: d } }) => (
-          <StatusBadge status={state(d, blocked.has(d.id))} />
+          <StatusBadge
+            status={state(d, blocked.has(d.id), paused.has(`device:${d.id}`))}
+          />
         ),
       },
       {
@@ -356,7 +374,7 @@ export function DevicesPage() {
           ] as ColumnDef<Device, unknown>[])
         : []),
     ],
-    [blocked, reserved, managed],
+    [blocked, paused, reserved, managed],
   );
   const scan = async () => {
     try {
@@ -382,6 +400,39 @@ export function DevicesPage() {
       {q.isError ? (
         <ErrorBanner message={q.error.message} onRetry={() => q.refetch()} />
       ) : null}
+      {config && managed ? (
+        <div className="flex flex-wrap items-center gap-x-6 gap-y-3 rounded-lg border bg-card p-4 text-[13px]">
+          <label className="flex min-w-0 flex-1 items-center gap-3">
+            <Switch
+              checked={config.askNew}
+              onCheckedChange={(on) => edit((c) => void (c.askNew = on))}
+            />
+            <span>
+              New devices wait for your approval
+              <span className="block text-xs text-muted-foreground">
+                Until then they reach only this router. Phones with a private
+                Wi-Fi address may ask again.
+              </span>
+            </span>
+          </label>
+          {waiting.length ? (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() =>
+                void act(
+                  "devices/accept",
+                  { ids: waiting.map((d) => d.id), known: true },
+                  "All listed devices are known now.",
+                )
+              }
+            >
+              Accept {waiting.length} new{" "}
+              {waiting.length === 1 ? "device" : "devices"}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
       {q.data ? (
         <DataTable
           label="Devices"
@@ -396,6 +447,58 @@ export function DevicesPage() {
           filters={filters}
           onView={(d) => setOpen(d.id)}
           rowActions={(d) => [
+            ...(!d.known
+              ? [
+                  {
+                    label: "Accept",
+                    onSelect: () =>
+                      void act(
+                        "devices/accept",
+                        { ids: [d.id], known: true },
+                        `${deviceName(d)} is known now.`,
+                      ),
+                  },
+                ]
+              : []),
+            ...(managed && !d.repeater
+              ? pauses.data && `device:${d.id}` in pauses.data.byHand
+                ? [
+                    {
+                      label: "Resume internet",
+                      onSelect: () =>
+                        void act(
+                          "pause",
+                          { target: `device:${d.id}`, resume: true },
+                          "Internet is back.",
+                        ),
+                    },
+                  ]
+                : [
+                    { label: "Pause internet for 1 hour", minutes: 60 },
+                    { label: "Pause internet until resumed", minutes: 0 },
+                  ].map(({ label, minutes }) => ({
+                    label,
+                    onSelect: () =>
+                      void act(
+                        "pause",
+                        { target: `device:${d.id}`, minutes },
+                        `Internet is paused for ${deviceName(d)}.`,
+                      ),
+                  }))
+              : []),
+            ...(!d.online && !d.via
+              ? [
+                  {
+                    label: "Wake up",
+                    onSelect: () =>
+                      void act(
+                        "tools/wake",
+                        { id: d.id },
+                        "Wake signal sent. The device must allow it in its settings.",
+                      ),
+                  },
+                ]
+              : []),
             // Blocking a repeater's own address would cut off everything behind it.
             ...(d.repeater
               ? []
@@ -433,7 +536,13 @@ export function DevicesPage() {
                 {deviceName(d)}
                 {!d.known ? <ToneBadge tone="warning">New</ToneBadge> : null}
               </div>
-              <StatusBadge status={state(d, blocked.has(d.id))} />
+              <StatusBadge
+                status={state(
+                  d,
+                  blocked.has(d.id),
+                  paused.has(`device:${d.id}`),
+                )}
+              />
               <span className="figures break-all text-xs text-muted-foreground">
                 {d.ips.join(", ") || d.mac}
               </span>

@@ -23,6 +23,8 @@ import { SettingsPage } from "@/pages/settings";
 import { InternetPage } from "@/pages/internet";
 import { LimitsPage } from "@/pages/limits";
 import { UsagePage } from "@/pages/usage";
+import { ToolsPage } from "@/pages/tools";
+import { ConnectPage } from "@/pages/connect";
 import { NotFoundPage } from "@/pages/not-found";
 
 const onError = (e: Error) => {
@@ -48,6 +50,8 @@ const router = createBrowserRouter([
       { path: "/internet", element: <InternetPage /> },
       { path: "/limits", element: <LimitsPage /> },
       { path: "/usage", element: <UsagePage /> },
+      { path: "/tools", element: <ToolsPage /> },
+      { path: "/connect", element: <ConnectPage /> },
       { path: "/settings", element: <SettingsPage /> },
       { path: "*", element: <NotFoundPage /> },
     ],

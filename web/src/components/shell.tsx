@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { NavLink, Navigate, Outlet, useLocation } from "react-router";
 import {
   Activity,
+  Bell,
   Cable,
   ChartColumn,
   Gauge,
@@ -13,6 +14,7 @@ import {
   Network,
   Settings,
   Shield,
+  Wrench,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useQueryClient } from "@tanstack/react-query";
@@ -42,6 +44,7 @@ const NAV = [
   },
   { group: "Monitor", to: "/usage", label: "Data usage", icon: ChartColumn },
   { group: "Monitor", to: "/activity", label: "Activity", icon: Activity },
+  { group: "Monitor", to: "/tools", label: "Tools", icon: Wrench },
   { group: "Configure", to: "/internet", label: "Internet", icon: Globe },
   {
     group: "Configure",
@@ -57,6 +60,12 @@ const NAV = [
     icon: Network,
   },
   { group: "Configure", to: "/firewall", label: "Firewall", icon: Shield },
+  {
+    group: "Configure",
+    to: "/connect",
+    label: "Alerts & access",
+    icon: Bell,
+  },
   { group: "Configure", to: "/settings", label: "Settings", icon: Settings },
 ];
 
