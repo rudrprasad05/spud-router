@@ -54,3 +54,11 @@ func TestDamagedConfig(t *testing.T) {
 		t.Fatal("must assume that our routes may exist", err)
 	}
 }
+
+func TestDescribeFailback(t *testing.T) {
+	a, b := config.Default(), config.Default()
+	b.FailbackMinutes = 5
+	if len(Describe(a, b)) != 1 {
+		t.Fatal("a change must be shown before it goes live")
+	}
+}

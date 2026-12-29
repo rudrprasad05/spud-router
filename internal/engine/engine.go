@@ -751,6 +751,9 @@ func Describe(a, b config.Config) []string {
 	if a.Timezone != b.Timezone {
 		add("Change the time zone to %s", cmp.Or(b.Timezone, "UTC"))
 	}
+	if a.FailbackMinutes != b.FailbackMinutes {
+		add("Wait %d minutes before switching back to a better connection", b.FailbackMinutes)
+	}
 	sort.Strings(out)
 	return out
 }
