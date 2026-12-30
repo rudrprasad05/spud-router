@@ -21,7 +21,8 @@ const Table = "spudrouter"
 
 // Resolved is a config with hardware addresses mapped to the interface names in use now.
 type Resolved struct {
-	Filter, FilterTag string // file with blocked names for dnsmasq
+	Ports             []PortMap // ports that devices opened for themselves
+	Filter, FilterTag string    // file with blocked names for dnsmasq
 	Config            config.Config
 	WAN               []string // connected internet cards, sorted by name
 	Links             []Link   // the same cards with their settings, in priority order
@@ -52,6 +53,14 @@ type Runtime struct {
 	Paused  []string            `json:"paused"`  // targets a schedule cuts off now
 	Devices map[string][]string `json:"devices"` // addresses of devices named in limits, schedules and blocks
 	Known   []string            `json:"known"`   // hardware addresses let in while new devices have to wait
+}
+
+// PortMap is a port that a device opened for itself.
+type PortMap struct {
+	Proto  string `json:"proto"`
+	Port   int    `json:"port"`
+	IP     string `json:"ip"`
+	ToPort int    `json:"toPort"`
 }
 
 type Net struct {
@@ -174,6 +183,13 @@ func NFT(r Resolved) string {
 
 	p("\tmap device_seen {\n\t\ttype ipv4_addr : classid\n\t\tsize 4096\n\t\tflags dynamic,timeout\n\t\ttimeout 1h\n\t}")
 
+	if r.Config.Shield.On() {
+		for _, s := range shieldSets {
+			p("\tset %s {\n\t\ttype ipv4_addr\n\t\tflags interval\n\t\tauto-merge\n\t}", s)
+		}
+		p("\tcounter shield_in { }\n\tcounter shield_out { }")
+	}
+
 	marks(&b, r)
 
 	p("\tchain input {\n\t\ttype filter hook input priority filter - 5; policy accept;")
@@ -199,6 +215,7 @@ func NFT(r Resolved) string {
 
 	p("\tchain from_wan {")
 	p("\t\tct state invalid drop")
+	shieldIn(p, r, "")
 	p("\t\tmeta l4proto { icmp, ipv6-icmp } accept")
 	p("\t\tudp sport 67 udp dport 68 accept")
 	p("\t\tudp sport 547 udp dport 546 accept")
@@ -236,6 +253,10 @@ func NFT(r Resolved) string {
 	}
 	p("\t\tct state established,related accept")
 	p("\t\tiifname @wan ct state invalid drop")
+	shieldIn(p, r, "iifname @wan ")
+	if len(r.Config.Shield.Lists) > 0 {
+		p("\t\toifname @wan ip daddr @bad_ip counter name shield_out drop")
+	}
 	if len(subnets) > 0 {
 		// A made-up source address would leave without address translation.
 		p("\t\tiifname @lan oifname @wan ip saddr != { %s } counter drop", strings.Join(subnets, ", "))
@@ -317,6 +338,9 @@ func NFT(r Resolved) string {
 			}
 		}
 	}
+	if autoPorts(r) {
+		p("\t\tiifname @wan dnat ip to meta l4proto . th dport map @auto_port")
+	}
 	p("\t}")
 	p("\tchain srcnat {\n\t\ttype nat hook postrouting priority srcnat - 5; policy accept;")
 	if len(subnets) > 0 {
@@ -328,6 +352,28 @@ func NFT(r Resolved) string {
 	}
 	p("\t}\n}")
 	return b.String()
+}
+
+var shieldSets = []string{"bad_ip", "bad_in", "only_in"}
+
+// shieldIn refuses new connections from listed addresses and countries. Neighbours behind the
+// provider's router have private addresses, which belong to no country.
+func shieldIn(p func(string, ...any), r Resolved, from string) {
+	s := r.Config.Shield
+	if len(s.Lists) > 0 {
+		p("\t\t%sip saddr @bad_ip counter name shield_in drop", from)
+	}
+	if len(s.Block) > 0 {
+		p("\t\t%sip saddr @bad_in counter name shield_in drop", from)
+	}
+	if len(s.Only) > 0 {
+		p("\t\t%sudp sport != 67 ip saddr != { %s } ip saddr != @only_in counter name shield_in drop", from, private)
+		p("\t\t%smeta l4proto != udp ip saddr != { %s } ip saddr != @only_in counter name shield_in drop", from, private)
+	}
+}
+
+func autoPorts(r Resolved) bool {
+	return slices.ContainsFunc(r.Nets, func(n Net) bool { return n.AutoPorts })
 }
 
 // dnsServers lists servers at home, which must reach their own upstream servers.
@@ -400,7 +446,7 @@ func rules(p func(string, ...any), r Resolved, router bool) {
 // Rules renders the parts of the ruleset that only change with the configuration or the cards.
 // The engine compares it to notice that a card or tunnel came or went.
 func Rules(r Resolved) string {
-	r.Live = Runtime{}
+	r.Live, r.Ports = Runtime{}, nil
 	r.Links = slices.Clone(r.Links)
 	for i := range r.Links {
 		r.Links[i].Address = ""
@@ -409,7 +455,7 @@ func Rules(r Resolved) string {
 }
 
 // Dynamic names the sets that the kernel fills by itself.
-var Dynamic = []string{"up", "down", "device_seen"}
+var Dynamic = append([]string{"up", "down", "device_seen"}, shieldSets...)
 
 // LiveNames lists the sets that change while the configuration stays the same.
 func LiveNames(r Resolved) (out []string) {

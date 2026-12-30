@@ -7,7 +7,9 @@ import (
 	"net/http"
 	"net/netip"
 	"os/exec"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -16,8 +18,10 @@ import (
 	"github.com/rudrprasad05/spud-router/internal/engine"
 	"github.com/rudrprasad05/spud-router/internal/events"
 	"github.com/rudrprasad05/spud-router/internal/exposure"
+	"github.com/rudrprasad05/spud-router/internal/flows"
 	"github.com/rudrprasad05/spud-router/internal/netstate"
 	"github.com/rudrprasad05/spud-router/internal/notify"
+	"github.com/rudrprasad05/spud-router/internal/render"
 	"github.com/rudrprasad05/spud-router/internal/tools"
 )
 
@@ -28,8 +32,27 @@ const (
 
 // ownerOnly names what no API key may touch: secrets, sign-in, and other people's traffic.
 func ownerOnly(path string) bool {
-	return slices.Contains([]string{"/api/keys", "/api/password", "/api/logout", "/api/notify", "/api/ddns", "/api/vpn/keys", "/api/vpn/import", "/api/tools/capture"}, path) ||
+	return slices.Contains([]string{"/api/keys", "/api/password", "/api/logout", "/api/notify", "/api/ddns", "/api/vpn/keys", "/api/vpn/import", "/api/tools/capture", "/api/connections"}, path) ||
 		strings.HasPrefix(path, "/api/keys/") || strings.HasPrefix(path, "/api/notify/")
+}
+
+var countRE = regexp.MustCompile(`counter shield_(in|out) \{\s*packets (\d+)`)
+
+// counted returns how many packets the address lists stopped since the rules were loaded.
+func counted(ctx context.Context) (in, out int) {
+	b, err := exec.CommandContext(ctx, "nft", "list", "counters", "table", "inet", render.Table).Output()
+	if err != nil {
+		return 0, 0
+	}
+	for _, m := range countRE.FindAllStringSubmatch(string(b), -1) {
+		n, _ := strconv.Atoi(m[2])
+		if m[1] == "in" {
+			in = n
+		} else {
+			out = n
+		}
+	}
+	return in, out
 }
 
 func (s *Server) features(mux *http.ServeMux) {
@@ -82,7 +105,11 @@ func (s *Server) features(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/exposure", func(w http.ResponseWriter, r *http.Request) {
 		c := s.Engine.Active()
 		nat, _ := exec.CommandContext(r.Context(), "nft", "list", "table", "ip", "nat").Output()
-		out := map[string]any{"ports": exposure.Report(c, exposure.Containers(string(nat)), exposure.Listening()), "readable": netstate.CanManage(), "shared": ""}
+		ports := exposure.Report(c, exposure.Containers(string(nat)), exposure.Listening())
+		for _, g := range s.Ports.List() {
+			ports = append(ports, exposure.Port{Proto: g.Proto, Port: g.Port, Last: g.Port, Kind: "device", To: fmt.Sprintf("%s:%d", g.IP, g.ToPort), Name: g.Name, Open: true})
+		}
+		out := map[string]any{"ports": ports, "readable": netstate.CanManage(), "shared": ""}
 		if ifs, err := netstate.List(c); err == nil {
 			for _, st := range s.WAN.Status() {
 				for _, i := range ifs {
@@ -100,6 +127,33 @@ func (s *Server) features(mux *http.ServeMux) {
 		reply(w, 200, out)
 	})
 
+	mux.HandleFunc("POST /api/ports/close", func(w http.ResponseWriter, r *http.Request) {
+		var b struct {
+			Proto string
+			Port  int
+		}
+		if body(w, r, &b) {
+			reply(w, 200, map[string]bool{"closed": s.Ports.Close(b.Proto, b.Port)})
+		}
+	})
+	mux.HandleFunc("GET /api/shield", func(w http.ResponseWriter, r *http.Request) {
+		in, out := counted(r.Context())
+		reply(w, 200, map[string]any{"lists": s.Shield.State(s.Engine.Active().Shield), "in": in, "out": out})
+	})
+	mux.HandleFunc("GET /api/connections", func(w http.ResponseWriter, r *http.Request) {
+		ips := s.Devices.Addresses(r.URL.Query().Get("device"))
+		if len(ips) == 0 {
+			reply(w, 200, []flows.Flow{})
+			return
+		}
+		l, err := flows.List(ips)
+		if err != nil {
+			fail(w, 409, "The connections can only be read while this router manages the network.")
+			return
+		}
+		s.names.Fill(r.Context(), l, 1200*time.Millisecond)
+		reply(w, 200, l)
+	})
 	mux.HandleFunc("GET /api/filter", func(w http.ResponseWriter, _ *http.Request) {
 		n, l := s.Filter.State(s.Engine.Active().DNS.Filter)
 		reply(w, 200, map[string]any{"names": n, "lists": l})

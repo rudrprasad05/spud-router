@@ -9,9 +9,12 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/netip"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -23,12 +26,15 @@ import (
 	"github.com/rudrprasad05/spud-router/internal/devices"
 	"github.com/rudrprasad05/spud-router/internal/engine"
 	"github.com/rudrprasad05/spud-router/internal/events"
+	"github.com/rudrprasad05/spud-router/internal/exposure"
 	"github.com/rudrprasad05/spud-router/internal/listener"
 	"github.com/rudrprasad05/spud-router/internal/monitor"
 	"github.com/rudrprasad05/spud-router/internal/names"
 	"github.com/rudrprasad05/spud-router/internal/netstate"
 	"github.com/rudrprasad05/spud-router/internal/notify"
+	"github.com/rudrprasad05/spud-router/internal/portmap"
 	"github.com/rudrprasad05/spud-router/internal/render"
+	"github.com/rudrprasad05/spud-router/internal/shield"
 	"github.com/rudrprasad05/spud-router/internal/usage"
 	"github.com/rudrprasad05/spud-router/internal/wan"
 	"golang.org/x/sys/unix"
@@ -162,6 +168,11 @@ func serve(listen, data string) error {
 	tell, public, filter := notify.Open(data), ddns.Open(data, ev), names.NewFilter(data)
 	ev.Tell, links.Switched = tell.Add, public.Kick
 	eng.Filter = filter.Current
+	shield.Zones = env("SPUDROUTER_ZONES", shield.Zones)
+	lists, ports := shield.Open(data), portmap.Open(data, ev)
+	eng.Shield, eng.Ports = lists.File(), ports.Ports
+	ports.Apply, ports.External = eng.RefreshPorts, func() netip.Addr { return address(eng) }
+	ports.Taken = func(proto string, port int) bool { return taken(eng.Active(), proto, port) }
 	eng.Start()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -178,6 +189,13 @@ func serve(listen, data string) error {
 	}, eng.RefreshNames)
 	go every(ctx, time.Minute, func() { reg.ResolveNames(ctx) })
 	go every(ctx, time.Minute, func() { eng.RefreshTunnels(ctx) })
+	go every(ctx, 3*time.Second, func() { ports.Set(asking(eng)) })
+	go lists.Run(ctx, func() config.Shield {
+		if c := eng.Active(); c.Mode == config.ModeManaged {
+			return c.Shield
+		}
+		return config.Shield{}
+	}, eng.RefreshShield)
 
 	hosts := []string{}
 	for _, h := range strings.Split(os.Getenv("SPUDROUTER_HOSTS"), ",") {
@@ -185,7 +203,7 @@ func serve(listen, data string) error {
 			hosts = append(hosts, h)
 		}
 	}
-	s := &api.Server{Version: version, Started: time.Now(), Engine: eng, Devices: reg, Monitor: mon, Auth: a, Log: ev, Hosts: hosts, WAN: links, Usage: use, Notify: tell, DDNS: public, Filter: filter, Data: data, OnlyTLS: env("SPUDROUTER_HTTPS", "") == "require"}
+	s := &api.Server{Version: version, Started: time.Now(), Engine: eng, Devices: reg, Monitor: mon, Auth: a, Log: ev, Hosts: hosts, WAN: links, Usage: use, Notify: tell, DDNS: public, Filter: filter, Shield: lists, Ports: ports, Data: data, OnlyTLS: env("SPUDROUTER_HTTPS", "") == "require"}
 	srv := &http.Server{Addr: listen, Handler: s.Handler(), ConnContext: listener.Context, ErrorLog: log.New(io.Discard, "", 0), ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout: 15 * time.Second, IdleTimeout: time.Minute, MaxHeaderBytes: 16 << 10}
 	if c := a.SetupCode(); c != "" {
@@ -217,6 +235,50 @@ func serve(listen, data string) error {
 		return nil
 	}
 	return err
+}
+
+// asking lists the networks whose devices may open ports for themselves.
+func asking(eng *engine.Engine) (out []portmap.Network) {
+	c := eng.Active()
+	if c.Mode != config.ModeManaged {
+		return nil
+	}
+	for _, l := range eng.Links() {
+		if l.AutoPorts {
+			out = append(out, portmap.Network{Link: l.Link, Prefix: l.Prefix()})
+		}
+	}
+	return out
+}
+
+// taken reports whether the owner, a container or a program on this router uses a port.
+func taken(c config.Config, proto string, port int) bool {
+	for _, f := range c.Forwards {
+		if !f.Off && slices.Contains(config.Protos(f.Proto), proto) && port >= f.Port && port <= max(f.Port, f.PortEnd) {
+			return true
+		}
+	}
+	for _, o := range c.Open() {
+		if o.Proto == proto && o.Port == port {
+			return true
+		}
+	}
+	nat, _ := exec.Command("nft", "list", "table", "ip", "nat").Output()
+	return slices.ContainsFunc(append(exposure.Containers(string(nat)), exposure.Listening()...), func(p exposure.Port) bool { return p.Proto == proto && p.Port == port })
+}
+
+// address is this router's address on the connection in use.
+func address(eng *engine.Engine) netip.Addr {
+	ifs, err := netstate.List(eng.Active())
+	if err != nil {
+		return netip.Addr{}
+	}
+	for _, i := range ifs {
+		if p := i.Prefixes(); i.Name == eng.Live().Active && len(p) > 0 {
+			return p[0].Addr()
+		}
+	}
+	return netip.Addr{}
 }
 
 func every(ctx context.Context, d time.Duration, f func()) {

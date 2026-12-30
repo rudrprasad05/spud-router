@@ -88,7 +88,15 @@ func liveSets(r Resolved) []liveSet {
 	for _, l := range []*[]string{&macs, &ips, &links, &stopped, &own, &classes} {
 		sort.Strings(*l)
 	}
-	return append(paths(r), []liveSet{
+	live := paths(r)
+	if autoPorts(r) {
+		l := liveSet{name: "auto_port", typ: "inet_proto . inet_service : ipv4_addr . inet_service"}
+		for _, m := range r.Ports {
+			l.elems = append(l.elems, fmt.Sprintf("%s . %d : %s . %d", m.Proto, m.Port, m.IP, m.ToPort))
+		}
+		live = append(live, l)
+	}
+	return append(live, []liveSet{
 		{"paused_mac", "ether_addr", macs}, {"paused_ip", "ipv4_addr", ips}, {"paused_net", "ifname", links},
 		{"stopped_wan", "ifname", stopped}, {"wan_ip", "ipv4_addr", own}, {"known_mac", "ether_addr", known(r)}, {"device_class", "ipv4_addr : classid", classes},
 	}...)

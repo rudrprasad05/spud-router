@@ -48,12 +48,11 @@ type Filter struct {
 	states map[string]ListState
 	tried  map[string]time.Time
 	last   string // settings the file was made from
-	http   *http.Client
 }
 
 func NewFilter(data string) *Filter {
 	f := &Filter{dir: filepath.Join(data, "filter"), out: filepath.Join(data, "dnsmasq", "filter.conf"),
-		states: map[string]ListState{}, tried: map[string]time.Time{}, http: &http.Client{Timeout: 2 * time.Minute}}
+		states: map[string]ListState{}, tried: map[string]time.Time{}}
 	if b, err := os.ReadFile(f.out); err == nil { // the last lists protect from the first second
 		f.tag = tag(b)
 	}
@@ -142,29 +141,40 @@ func (f *Filter) Update(ctx context.Context, c config.Filter) (bool, error) {
 	return f.tag != was, nil
 }
 
-func (f *Filter) load(ctx context.Context, u string) error {
+var client = &http.Client{Timeout: 2 * time.Minute}
+
+// Fetch downloads a list.
+func Fetch(ctx context.Context, u string) ([]byte, error) {
 	r, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	resp, err := f.http.Do(r)
+	resp, err := client.Do(r)
 	if err != nil {
 		var e *url.Error
 		if errors.As(err, &e) {
 			err = e.Err
 		}
-		return err
+		return nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		return fmt.Errorf("the server answered %s", resp.Status)
+		return nil, fmt.Errorf("the server answered %s", resp.Status)
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if len(b) > maxBytes {
-		return errors.New("the list is too large")
+		return nil, errors.New("the list is too large")
+	}
+	return b, nil
+}
+
+func (f *Filter) load(ctx context.Context, u string) error {
+	b, err := Fetch(ctx, u)
+	if err != nil {
+		return err
 	}
 	if n := 0; parse(b, func(string) { n++ }) != nil || n == 0 {
 		return errors.New("this is not a list of names")

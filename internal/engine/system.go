@@ -96,6 +96,9 @@ func (e *Engine) execute(c config.Config) error {
 	if out, err := run(ctx, render.NFT(r), "nft", "-f", "-"); err != nil {
 		return fmt.Errorf("firewall: %s", out)
 	}
+	if err := e.loadShield(ctx, c); err != nil {
+		e.log.Add("error", "service", err.Error())
+	}
 	e.rules = render.Rules(r)
 	if e.loaded, err = listing(ctx, r); err != nil {
 		return err

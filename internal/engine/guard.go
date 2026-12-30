@@ -51,8 +51,11 @@ func split(table string, live []string) string {
 // saveEarly writes the ruleset for the small service that loads it while the host starts,
 // before Docker runs. Without it a rebooting router would forward unfiltered for a moment.
 func (e *Engine) saveEarly(r render.Resolved) error {
-	f := e.path("early.nft")
-	if err := os.WriteFile(f+".new", []byte(render.NFT(r)), 0o600); err != nil {
+	f, rules := e.path("early.nft"), []byte(render.NFT(r))
+	if b, err := os.ReadFile(e.Shield); err == nil && r.Config.Shield.On() {
+		rules = append(rules, b...)
+	}
+	if err := os.WriteFile(f+".new", rules, 0o600); err != nil {
 		return err
 	}
 	return os.Rename(f+".new", f)

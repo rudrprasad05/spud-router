@@ -84,6 +84,9 @@ type Engine struct {
 	Waiting func() int
 	// Filter returns the file with blocked names and its version.
 	Filter func() (path, version string)
+	// Shield is the file with addresses to keep out, and Ports what devices opened for themselves.
+	Shield string
+	Ports  func() []render.PortMap
 	secure *names.Encryptor
 	mirror mdns.Reflector
 	// Confirm window; tests shorten it.
@@ -270,15 +273,8 @@ func (e *Engine) SetLive(rt render.Runtime) error {
 		return err
 	}
 	ctx := context.Background()
-	if out, err := run(ctx, render.Sets(r), "nft", "-f", "-"); err != nil {
-		// The table is missing: the repair that follows puts everything in place.
-		return fmt.Errorf("firewall sets: %s", out)
-	}
-	if l, err := listing(ctx, r); err == nil && e.loaded != "" {
-		// Only the sets were written, so rules that changed meanwhile still count as damage.
-		rules, _, _ := strings.Cut(e.loaded, setsBelow)
-		_, sets, _ := strings.Cut(l, setsBelow)
-		e.loaded = rules + setsBelow + sets
+	if err := e.updateSets(ctx, r); err != nil {
+		return err
 	}
 	if err := e.route(r); err != nil {
 		return err
@@ -359,6 +355,9 @@ func (e *Engine) resolve(c config.Config) (render.Resolved, []netstate.Interface
 			continue
 		}
 		r.Nets = append(r.Nets, render.Net{Network: n, Parent: p, Link: render.LinkName(p, n.VLAN)})
+	}
+	if e.Ports != nil {
+		r.Ports = e.Ports()
 	}
 	if e.Filter != nil && c.DNS.Filter.On() {
 		r.Filter, r.FilterTag = e.Filter()
@@ -743,6 +742,69 @@ func (e *Engine) Reconcile(now bool) {
 	}
 }
 
+// Links lists the home networks with the interface each one uses now.
+func (e *Engine) Links() []render.Net {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	r, _, _, err := e.resolve(e.active())
+	if err != nil {
+		return nil
+	}
+	return r.Nets
+}
+
+func (e *Engine) updateSets(ctx context.Context, r render.Resolved) error {
+	if out, err := run(ctx, render.Sets(r), "nft", "-f", "-"); err != nil {
+		// The table is missing: the repair that follows puts everything in place.
+		return fmt.Errorf("firewall sets: %s", out)
+	}
+	if l, err := listing(ctx, r); err == nil && e.loaded != "" {
+		// Only the sets were written, so rules that changed meanwhile still count as damage.
+		rules, _, _ := strings.Cut(e.loaded, setsBelow)
+		_, sets, _ := strings.Cut(l, setsBelow)
+		e.loaded = rules + setsBelow + sets
+	}
+	return nil
+}
+
+// RefreshPorts puts the ports that devices opened into the firewall.
+func (e *Engine) RefreshPorts() error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	c := e.active()
+	if c.Mode != config.ModeManaged || !netstate.CanManage() {
+		return errors.New("this router does not manage the network")
+	}
+	r, _, _, err := e.resolve(c)
+	if err != nil {
+		return err
+	}
+	return e.updateSets(context.Background(), r)
+}
+
+// RefreshShield loads the address lists again.
+func (e *Engine) RefreshShield() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if c := e.active(); c.Mode == config.ModeManaged && e.rules != "" {
+		if err := e.loadShield(context.Background(), c); err != nil {
+			e.log.Add("error", "service", err.Error())
+		} else if r, _, _, err := e.resolve(c); err == nil {
+			_ = e.saveEarly(r)
+		}
+	}
+}
+
+func (e *Engine) loadShield(ctx context.Context, c config.Config) error {
+	if _, err := os.Stat(e.Shield); err != nil || !c.Shield.On() {
+		return nil // nothing was downloaded yet
+	}
+	if out, err := run(ctx, "", "nft", "-f", e.Shield); err != nil {
+		return fmt.Errorf("the address lists cannot be used: %s", out)
+	}
+	return nil
+}
+
 // RefreshNames makes the DNS server read the blocked names again.
 func (e *Engine) RefreshNames() {
 	e.mu.Lock()
@@ -827,6 +889,14 @@ func Describe(a, b config.Config) []string {
 		}
 	}
 	diff(a.VPN.Peers, b.VPN.Peers, func(p config.Peer) (string, string) { return p.Key, "VPN device " + p.Name }, add)
+	name := func(s string) (string, string) { return s, strings.ToUpper(s) }
+	diff(a.Shield.Lists, b.Shield.Lists, func(s string) (string, string) { return s, "address list " + s }, add)
+	diff(a.Shield.Block, b.Shield.Block, name, func(f string, v ...any) {
+		add("Countries kept out: %s", strings.ToLower(f[:1])+fmt.Sprintf(f[1:], v...))
+	})
+	diff(a.Shield.Only, b.Shield.Only, name, func(f string, v ...any) {
+		add("Only countries let in: %s", strings.ToLower(f[:1])+fmt.Sprintf(f[1:], v...))
+	})
 	diff(a.Tunnels, b.Tunnels, func(t config.Tunnel) (string, string) { return t.ID, "VPN provider " + t.Name }, add)
 	if a.VPN.Port != b.VPN.Port && b.VPNNetwork() != nil {
 		add("Use port %d for the VPN", b.VPN.Port)

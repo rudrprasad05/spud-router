@@ -59,6 +59,7 @@ type Config struct {
 	AskNew    bool       `json:"askNew"`
 	VPN       VPN        `json:"vpn"`
 	Tunnels   []Tunnel   `json:"tunnels"`
+	Shield    Shield     `json:"shield"`
 	Blocked   []string   `json:"blocked"` // device ids: a MAC, or "ip:<address>"
 	WANs      []WAN      `json:"wans"`    // internet connections, most wanted first
 	Paths     []Path     `json:"paths"`
@@ -143,6 +144,8 @@ type Network struct {
 	DHCP    DHCP   `json:"dhcp"`
 	// Discover shares announcements of printers, speakers and screens with other such networks.
 	Discover bool `json:"discover"`
+	// AutoPorts lets devices here open ports to the internet for themselves (UPnP, NAT-PMP).
+	AutoPorts bool `json:"autoPorts"`
 }
 
 type DHCP struct {
@@ -295,6 +298,7 @@ func Normalize(c Config) Config {
 	}
 	c.VPN.Peers = append([]Peer{}, c.VPN.Peers...)
 	c.Tunnels = append([]Tunnel{}, c.Tunnels...)
+	c.Shield = c.Shield.normalize()
 	c.Blocked = append([]string{}, c.Blocked...)
 	for i := range c.Blocked {
 		c.Blocked[i] = strings.ToLower(c.Blocked[i])
@@ -484,6 +488,9 @@ func (c Config) Validate() error {
 		if n.Access != AccessFull && n.Access != AccessInternet && n.Access != AccessIsolated {
 			bad("%s: unknown access level %q", n.Name, n.Access)
 		}
+		if n.AutoPorts && n.Access != AccessFull {
+			bad("%s: devices may only open ports in a network with full access", n.Name)
+		}
 		p, err := netip.ParsePrefix(n.Address)
 		if err != nil || !p.Addr().Is4() || p.Bits() < 16 || p.Bits() > 30 {
 			bad("%s: %q must be an IPv4 address with a prefix from /16 to /30", n.Name, n.Address)
@@ -595,6 +602,7 @@ func (c Config) Validate() error {
 	names = map[string]bool{}
 	c.validateVPN(bad)
 	c.validateTunnels(bad)
+	c.Shield.validate(bad)
 	c.DNS.Filter.validate(bad)
 	for _, r := range c.Rules {
 		if names[r.Name] {

@@ -19,11 +19,14 @@ import (
 	"github.com/rudrprasad05/spud-router/internal/devices"
 	"github.com/rudrprasad05/spud-router/internal/engine"
 	"github.com/rudrprasad05/spud-router/internal/events"
+	"github.com/rudrprasad05/spud-router/internal/flows"
 	"github.com/rudrprasad05/spud-router/internal/listener"
 	"github.com/rudrprasad05/spud-router/internal/monitor"
 	"github.com/rudrprasad05/spud-router/internal/names"
 	"github.com/rudrprasad05/spud-router/internal/netstate"
 	"github.com/rudrprasad05/spud-router/internal/notify"
+	"github.com/rudrprasad05/spud-router/internal/portmap"
+	"github.com/rudrprasad05/spud-router/internal/shield"
 	"github.com/rudrprasad05/spud-router/internal/usage"
 	"github.com/rudrprasad05/spud-router/internal/wan"
 	"github.com/rudrprasad05/spud-router/internal/webui"
@@ -45,6 +48,9 @@ type Server struct {
 	Notify  *notify.Sender
 	DDNS    *ddns.Updater
 	Filter  *names.Filter
+	Shield  *shield.Store
+	Ports   *portmap.Manager
+	names   flows.Names
 	Data    string // state directory
 	OnlyTLS bool   // send browsers from HTTP to HTTPS
 	scan    atomic.Bool

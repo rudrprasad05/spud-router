@@ -9,7 +9,7 @@ if [ "${1:-}" != inner ]; then
   go build -o "$bin/spudrouter" ./cmd/spudrouter
   # The scenarios share nothing, so they run side by side.
   pids=(); rc=0
-  for s in ${ONLY:-safety routing guard damage features vpn dns tunnel wan lines paths balance limits strict rules}; do
+  for s in ${ONLY:-safety routing guard damage features vpn dns ports tunnel wan lines paths balance limits strict rules}; do
     mkdir "$bin/$s"; cp "$bin/spudrouter" "$bin/$s/"
     unshare -Urnm --map-auto --pid --fork --kill-child --mount-proc "$0" inner "$bin/$s" $s >"$bin/$s.out" 2>&1 & pids+=($!)
   done
@@ -58,7 +58,7 @@ table ip filter {
 }
 N
 
-export SPUDROUTER_VETH_AS_CARD=1 SPUDROUTER_PING=198.51.100.7 SPUDROUTER_CHECK=off SPUDROUTER_DATA="$bin/data" SPUDROUTER_WINDOW=6s
+export SPUDROUTER_ZONES=http://198.51.100.7:88/%s SPUDROUTER_VETH_AS_CARD=1 SPUDROUTER_PING=198.51.100.7 SPUDROUTER_CHECK=off SPUDROUTER_DATA="$bin/data" SPUDROUTER_WINDOW=6s
 start() { "$bin/spudrouter" >>"$bin/log" 2>&1 & pid=$!; for _ in $(seq 50); do curl -fs localhost:8480/healthz >/dev/null && return; sleep .1; done; die "daemon starts"; }
 signin() { api POST "$1" "$2" | jq -r '.key // empty' >"$bin/key"; [ -s "$bin/key" ] || die "$1"; }
 api() { curl -s -b "$bin/jar" -c "$bin/jar" -H "X-Spudrouter-Key: $(cat "$bin/key" 2>/dev/null)" -H 'X-Spudrouter: 1' -H 'Content-Type: application/json' -X "$1" "localhost:8480/api/$2" ${3:+-d "$3"}; }
@@ -122,7 +122,7 @@ change() { # apply and confirm; a refused change must never look like a passed t
 
 case $scenario in wan | lines | limits | strict | rules | paths | balance | tunnel) . scripts/test-wan.sh; exit ;; esac
 
-case $scenario in guard | damage) . scripts/test-guard.sh; exit ;; features) . scripts/test-features.sh; exit ;; vpn) . scripts/test-vpn.sh; exit ;; dns) . scripts/test-dns.sh; exit ;; demo) . scripts/demo.sh; exit ;; esac
+case $scenario in guard | damage) . scripts/test-guard.sh; exit ;; features) . scripts/test-features.sh; exit ;; vpn) . scripts/test-vpn.sh; exit ;; dns) . scripts/test-dns.sh; exit ;; ports) . scripts/test-ports.sh; exit ;; demo) . scripts/demo.sh; exit ;; esac
 
 if [ $scenario = safety ]; then
 before=$(nft list ruleset; ip -4 addr; ip -4 route)
