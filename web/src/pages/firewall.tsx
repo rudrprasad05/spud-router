@@ -418,6 +418,12 @@ function Exposed() {
           them.
         </p>
       ) : null}
+      {!e.readable ? (
+        <p>
+          Ports published by Docker are missing here, because this container may
+          not read the firewall.
+        </p>
+      ) : null}
       {e.shared ? (
         <p>
           {e.shared} has a private address, so another router stands in front of
