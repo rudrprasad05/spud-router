@@ -54,6 +54,7 @@ export type Exposure = {
     name: string;
     open: boolean;
     source: string;
+    idle: boolean;
   }[];
   readable: boolean;
   /** Name of the connection that has another router in front of it. */

@@ -1,13 +1,16 @@
 import { useState } from "react";
 import { Trash2 } from "lucide-react";
+import { toast } from "sonner";
 import { LoadingRows, Page, PageHeader, Panel } from "@/components/kana/page";
 import { ToneBadge } from "@/components/kana/status";
 import { SelectField, SpeedField, TextField } from "@/components/field";
 import { Button } from "@/components/ui/button";
 import {
+  api,
   deviceName,
   setLimit,
   useDevices,
+  usePauses,
   type Config,
   type Device,
 } from "@/lib/api";
@@ -293,6 +296,98 @@ function Schedules() {
   );
 }
 
+function PauseNow() {
+  const { live } = useDraft();
+  const { name, options } = useTargets(live);
+  const pauses = usePauses();
+  const [target, setTarget] = useState("");
+  const [minutes, setMinutes] = useState("60");
+  const act = async (body: object) => {
+    try {
+      await api("POST", "pause", body);
+      setTarget("");
+    } catch (e) {
+      toast.error((e as Error).message);
+    }
+    await pauses.refetch();
+  };
+  if (live?.mode !== "managed")
+    return (
+      <p className="text-[13px] text-muted-foreground">
+        Available after spudrouter takes over routing.
+      </p>
+    );
+  return (
+    <>
+      <ul>
+        {(pauses.data?.now ?? []).map((t) => {
+          const until = pauses.data?.byHand[t];
+          return (
+            <li
+              key={t}
+              className="flex items-center gap-3 border-b py-2 text-[13px] last:border-0"
+            >
+              <span className="min-w-0 flex-1">
+                <span className="font-medium">{name(t)}</span>{" "}
+                <span className="text-muted-foreground">
+                  {until === undefined
+                    ? "paused by a schedule"
+                    : until
+                      ? `paused until ${new Date(until * 1000).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" })}`
+                      : "paused until you resume it"}
+                </span>
+              </span>
+              {until !== undefined ? (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void act({ target: t, resume: true })}
+                >
+                  Resume
+                </Button>
+              ) : null}
+            </li>
+          );
+        })}
+      </ul>
+      <form
+        className="mt-3 grid items-end gap-3 sm:grid-cols-3"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void act({ target, minutes: Number(minutes) });
+        }}
+      >
+        <SelectField
+          label="Device or network"
+          value={target}
+          onChange={setTarget}
+          options={options}
+        />
+        <SelectField
+          label="For"
+          value={minutes}
+          onChange={setMinutes}
+          options={[
+            { value: "15", label: "15 minutes" },
+            { value: "60", label: "1 hour" },
+            { value: "180", label: "3 hours" },
+            { value: "720", label: "12 hours" },
+            { value: "0", label: "Until I resume it" },
+          ]}
+        />
+        <Button
+          type="submit"
+          variant="outline"
+          className="justify-self-start"
+          disabled={!target}
+        >
+          Pause now
+        </Button>
+      </form>
+    </>
+  );
+}
+
 export function LimitsPage() {
   const { config } = useDraft();
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -302,6 +397,12 @@ export function LimitsPage() {
         title="Limits & schedules"
         description="Only internet traffic is affected. Traffic inside your home always runs at full speed."
       />
+      <Panel
+        title="Pause the internet"
+        description="Works at once, without a review. The home network keeps working."
+      >
+        <PauseNow />
+      </Panel>
       <Panel
         title="Speed limits"
         description="If a device, its network and the internet connection all have limits, the strictest wins. Limits for a whole connection are under Internet."

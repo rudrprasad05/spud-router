@@ -5,6 +5,8 @@ Docker container next to everything else on the machine. There is nothing to fla
 
 **Status:** young. Tested in simulated networks on every release, and in daily use on one Raspberry Pi 5.
 
+![Overview of the panel](docs/img/overview.png)
+
 ## What it does
 
 - **Network cards** appear by themselves. A role (Internet, LAN) belongs to the card's built-in hardware address, so it survives a different USB port or name. Bonds and bridges can have a role too.
@@ -16,8 +18,15 @@ Docker container next to everything else on the machine. There is nothing to fla
 - **Smooth calls during downloads** (CAKE queues) on every connection with a limit.
 - **Data usage** per device and connection, by day, kept across restarts.
 - **Schedules** that switch off the internet of a device or network at set times.
+- **Pause the internet** of a device or network with one tap, for a time or until you resume it.
+- **See what is open to the internet**: port forwards, containers and services in one list. Docker opens every published port; one switch closes all but those you choose.
+- **Rules between networks**, such as "guests may print". New devices can wait for your approval.
+- **Your own DNS names**, with wildcards, and separate servers for some domains.
+- **Alerts** by ntfy, Telegram, mail or webhook, and a public name that follows your address (DuckDNS, Cloudflare, others).
+- **[API](docs/api.md)** with keys, for Home Assistant and scripts, and metrics for Prometheus.
+- **Tools:** ping, trace, wake a sleeping device, record traffic for Wireshark.
 - **Backup and restore**, and import of reserved addresses from Technitium.
-- **Reserved addresses, port forwards, blocked devices.**
+- **Reserved addresses, blocked devices, port forwards** with ranges and allowed senders.
 - **Monitoring:** traffic per card and device, latency, packet loss, connections, activity log.
 - **Changes that undo themselves.** You see the exact plan first. After applying you have 60 seconds to confirm, or the old configuration returns, also after a crash or power cut.
 
@@ -92,5 +101,7 @@ make test-net      # real routing between simulated machines, in private namespa
 make build
 ```
 
-See [docs/architecture.md](docs/architecture.md), [docs/release-process.md](docs/release-process.md),
+The pictures come from `PICTURES=/tmp/pictures ONLY=demo scripts/test-netns.sh`, which needs Chrome.
+
+See [docs/architecture.md](docs/architecture.md), [docs/api.md](docs/api.md), [docs/release-process.md](docs/release-process.md),
 [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md) and [CHANGELOG.md](CHANGELOG.md).

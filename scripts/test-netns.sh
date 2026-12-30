@@ -118,7 +118,7 @@ change() { # apply and confirm; a refused change must never look like a passed t
 
 case $scenario in wan | lines | limits | strict | rules) . scripts/test-wan.sh; exit ;; esac
 
-case $scenario in guard | damage) . scripts/test-guard.sh; exit ;; features) . scripts/test-features.sh; exit ;; esac
+case $scenario in guard | damage) . scripts/test-guard.sh; exit ;; features) . scripts/test-features.sh; exit ;; demo) . scripts/demo.sh; exit ;; esac
 
 if [ $scenario = safety ]; then
 before=$(nft list ruleset; ip -4 addr; ip -4 route)

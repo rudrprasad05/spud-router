@@ -42,8 +42,8 @@ function Row({
   extra?: React.ReactNode;
 }) {
   return (
-    <li className="flex items-center gap-3 border-b py-2 text-[13px] last:border-0">
-      <div className={cn("min-w-0 flex-1", off && "opacity-50")}>
+    <li className="flex flex-wrap items-center justify-end gap-x-3 gap-y-1 border-b py-2 text-[13px] last:border-0">
+      <div className={cn("min-w-0 grow basis-40", off && "opacity-50")}>
         {children}
       </div>
       {extra}
@@ -406,6 +406,7 @@ function Exposed() {
         {p.name ? ` · ${p.name}` : ""}
         {p.to ? ` · to ${p.to}` : ""}
         {p.source ? ` · only from ${p.source}` : ""}
+        {p.idle ? " · no program answers now" : ""}
       </span>
     </>
   );

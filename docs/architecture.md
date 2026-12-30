@@ -31,6 +31,8 @@ and DNS pause for those seconds.
 | `internal/wan` | Health and speed of internet connections, and which one to use |
 | `internal/usage` | Data totals per day |
 | `internal/devices`, `internal/monitor` | Discovery, traffic, latency |
+| `internal/exposure`, `internal/tools` | What the internet reaches; ping, trace, wake, record |
+| `internal/notify`, `internal/ddns` | Messages and public names. Their secrets stay out of backups |
 | `internal/api`, `internal/auth`, `internal/webui` | Panel server |
 | `web` | React panel, using the Spudshell design system |
 | `deploy` | Compose files, installer, host-side updater |
@@ -67,6 +69,8 @@ Without the rules the host routes as before, which is what happens in observe mo
 - **If nothing qualifies**, the best connection that is plugged in stays in use.
 - Connections that are open during a switch break and start again, because the public address changes.
 
+Dynamic DNS, only if you add a name, asks `1.1.1.1` or `api.ipify.org` for the public address.
+
 The checks contact 1.1.1.1 and 9.9.9.9 (ping), 1.1.1.1 and 8.8.8.8 (names), `gstatic.com` and `cloudflare.com` (web), and
 `speed.cloudflare.com` (speed). `SPUDROUTER_PING`, `SPUDROUTER_CHECK`, `SPUDROUTER_SPEED_DOWN` and
 `SPUDROUTER_SPEED_UP` in `/opt/spudrouter/.env` change that. `off` turns pings or web checks off.
@@ -102,9 +106,12 @@ Everything is dropped unless a rule allows it.
 | Home (full access) | yes | yes | yes | published ports |
 | Guests | DHCP, DNS, ping | yes, but no private addresses behind the provider | only the DNS server that DHCP names | only as DNS server |
 | Cameras (isolated) | DHCP, DNS, ping | no | only the DNS server that DHCP names | only as DNS server |
-| Internet | ping, open ports | | port forwards | published ports |
+| Internet | ping, open ports | | port forwards | published ports, or only those you choose |
 | Containers, VPN into the house | yes | yes | yes | Docker decides |
 | A card without a role | like the internet | no | no | published ports |
+
+Your own rules go before this table, the first that fits decides. They cannot lift a block or a pause.
+If new devices have to wait for approval, one that you have not accepted reaches only the router.
 
 If you replace a home card with another one, the new card has no role yet and the panel is closed to
 it. Open the panel through Tailscale, or run `spudrouter release` as the README shows, and set the role.

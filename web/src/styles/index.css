@@ -45,6 +45,39 @@
   --spacing-topbar: 56px;
 }
 
+/* Follows the setting of the phone or computer. */
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --color-background: #191614;
+    --color-foreground: #f3ede4;
+    --color-card: #231f1c;
+    --color-card-foreground: #f3ede4;
+    --color-popover: #2a2521;
+    --color-popover-foreground: #f3ede4;
+    --color-primary: #e58a6b;
+    --color-primary-foreground: #1c1310;
+    --color-secondary: #312b26;
+    --color-secondary-foreground: #f3ede4;
+    --color-muted: #312b26;
+    --color-muted-foreground: #b0a699;
+    --color-accent: #3b2720;
+    --color-accent-foreground: #f2b49d;
+    --color-destructive: #f58b84;
+    --color-destructive-soft: #3d1f1d;
+    --color-destructive-foreground: #1c1310;
+    --color-success: #a6cc66;
+    --color-success-soft: #27301a;
+    --color-warning: #e3b65a;
+    --color-warning-soft: #362b16;
+    --color-border: #3d3630;
+    --color-input: #4a423a;
+    --color-ring: #e58a6b;
+    --color-crust: #3d3630;
+    --color-crust-line: #6b5f50;
+  }
+}
+
 @layer base {
   * {
     border-color: var(--color-border);

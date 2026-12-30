@@ -523,7 +523,14 @@ func (m *Manager) changes(old, now render.Runtime, l []Status) {
 		}
 	}
 	if !slices.Equal(old.Paused, now.Paused) {
-		m.Log.Add("info", "schedule", fmt.Sprintf("Internet is paused for %d devices or networks.", len(now.Paused)))
+		text := fmt.Sprintf("Internet is paused for %d devices or networks.", len(now.Paused))
+		switch len(now.Paused) {
+		case 0:
+			text = "Internet is no longer paused for anybody."
+		case 1:
+			text = "Internet is paused for one device or network."
+		}
+		m.Log.Add("info", "schedule", text)
 	}
 }
 

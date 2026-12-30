@@ -35,6 +35,10 @@ func TestReport(t *testing.T) {
 	if len(open) != len(want) || len(l) != 7 {
 		t.Errorf("%d entries: %+v", len(l), l)
 	}
+	idle := Report(c, nil, nil)
+	if n := len(idle); n != 4 || !idle[3].Open && !idle[2].Open {
+		t.Errorf("an open port without a program is missing: %+v", idle)
+	}
 	c.CloseContainers = false
 	if !Allowed(c, "udp", 53) {
 		t.Error("Docker decides unless the owner closes it")

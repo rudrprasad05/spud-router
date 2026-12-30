@@ -23,6 +23,7 @@ type Port struct {
 	Name   string `json:"name"`   // name of the forward or open port
 	Open   bool   `json:"open"`   // the internet reaches it
 	Source string `json:"source"` // only from here
+	Idle   bool   `json:"idle"`   // open, but no program answers now
 }
 
 // nft shows Docker's rules either translated or, as in our image, without the destination.
@@ -113,7 +114,9 @@ func Report(c config.Config, containers, listening []Port) []Port {
 		p.Open = !managed || Allowed(c, p.Proto, p.Port)
 		out = append(out, p)
 	}
+	heard := map[string]bool{}
 	for _, p := range listening {
+		heard[p.Proto+strconv.Itoa(p.Port)] = true
 		if published[p.Proto+strconv.Itoa(p.Port)] {
 			continue // Docker's own helper for the same port
 		}
@@ -124,6 +127,11 @@ func Report(c config.Config, containers, listening []Port) []Port {
 			}
 		}
 		out = append(out, p)
+	}
+	for _, o := range c.OpenPorts { // open in the firewall, so whatever starts there is reachable
+		if k := o.Proto + strconv.Itoa(o.Port); managed && !heard[k] && !published[k] {
+			out = append(out, Port{Proto: o.Proto, Port: o.Port, Last: o.Port, Kind: "router", Name: o.Name, Open: true, Idle: true})
+		}
 	}
 	sort.SliceStable(out, func(a, b int) bool {
 		if out[a].Open != out[b].Open {

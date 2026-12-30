@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.3.0
+
+Nothing changes on a running router until you switch something on.
+
+- Pause the internet of a device or network at once, without a review.
+- "Open to the internet" lists everything strangers can reach. One switch closes container ports, except those you choose.
+- Rules between networks. Port forwards with ranges, TCP and UDP together, allowed senders, and a switch.
+- New devices can wait for your approval.
+- Own DNS names with wildcards, and separate DNS servers for some domains.
+- Notifications by ntfy, Telegram, mail or webhook.
+- Dynamic DNS with DuckDNS, Cloudflare or any service with a web address.
+- API keys, an API guide, and metrics for Prometheus.
+- Ping, trace, wake up, and traffic recording.
+- Dark mode, and the panel can be added to a phone's home screen.
+
 ## v0.2.2
 
 v0.2.1 was tagged but never published, because its release checks failed. Its changes are all here.
