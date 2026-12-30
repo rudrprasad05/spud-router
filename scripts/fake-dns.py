@@ -1,7 +1,7 @@
 """DNS for tests on 198.51.100.7: plain on 53, encrypted on 853. Every name is 1.1.1.1 (dnsmasq
 refuses the ranges for documentation as answers), and
-plain questions are written to the file given last."""
-import socket, ssl, struct, sys, threading
+plain questions are written to the file given last. AT is another address, without encryption."""
+import os, socket, ssl, struct, sys, threading
 
 cert, key, log = sys.argv[1:]
 
@@ -36,11 +36,13 @@ def serve():
         threading.Thread(target=tls, args=(l.accept()[0],), daemon=True).start()
 
 
+at = os.environ.get("AT")
 ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-ctx.load_cert_chain(cert, key)
-threading.Thread(target=serve, daemon=True).start()
+if not at:
+    ctx.load_cert_chain(cert, key)
+    threading.Thread(target=serve, daemon=True).start()
 u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-u.bind(("198.51.100.7", 53))
+u.bind((at or "198.51.100.7", 53))
 while True:
     q, a = u.recvfrom(4096)
     open(log, "a").write("plain\n")

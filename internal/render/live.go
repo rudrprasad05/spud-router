@@ -168,12 +168,30 @@ func paths(r Resolved) []liveSet {
 	return []liveSet{{"path_mac", "ether_addr : mark", macs}, {"path_ip", "ipv4_addr : mark", ips}, {"path_net", "ifname : mark", nets}, {"path_spread", "mark : mark", spread}}
 }
 
+// tunnelMarks lists the marks of VPN providers that have a DNS server.
+func tunnelMarks(r Resolved) (out []string) {
+	for i, l := range r.Links {
+		if l.Tunnel != nil && l.Tunnel.DNS != "" {
+			out = append(out, fmt.Sprintf("0x%08x", Mark(i)))
+		}
+	}
+	return out
+}
+
+func tunnelDNS(p func(string, ...any), r Resolved) {
+	for i, l := range r.Links {
+		if l.Tunnel != nil && l.Tunnel.DNS != "" && len(r.Config.Paths) > 0 {
+			p("\t\tiifname @lan ct mark and 0x%08x == 0x%08x meta l4proto { tcp, udp } th dport 53 dnat ip to %s", uint32(MarkMask), Mark(i), l.Tunnel.DNS)
+		}
+	}
+}
+
 // shares divides the slots by the download limits of the connections, or equally if one has none.
 func shares(r Resolved) (out []string) {
 	var links, weights []int
 	total := 0
 	for i := range r.Links {
-		if r.usable(i) {
+		if r.usable(i) && r.Links[i].Tunnel == nil {
 			links, weights = append(links, i), append(weights, r.Links[i].Down)
 		}
 	}
@@ -237,6 +255,12 @@ func marks(b *strings.Builder, r Resolved) {
 	}
 	if r.Config.Balance || len(r.Config.Paths) > 0 {
 		p("\t\tiifname @lan ct state new ip daddr != { %s } fib daddr type != local jump choose", private)
+	}
+	if t := tunnelMarks(r); len(t) > 0 && len(r.Config.Paths) > 0 {
+		// Questions to this router go to the provider's DNS server, or they would show where a
+		// device really is. For every other connection the router answers, so no mark may stay.
+		p("\t\tiifname @lan ct state new meta l4proto { tcp, udp } th dport 53 fib daddr type local jump choose")
+		p("\t\tiifname @lan ct state new meta l4proto { tcp, udp } th dport 53 fib daddr type local ct mark != { %s } ct mark set 0", strings.Join(t, ", "))
 	}
 	restore := "ct mark and 0x%08x != 0 meta mark set ct mark and 0x%08x"
 	p("\t\tiifname != @wan "+restore+"\n\t}", uint32(MarkMask), uint32(MarkMask))

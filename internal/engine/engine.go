@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"sort"
@@ -312,7 +313,7 @@ func (e *Engine) resolve(c config.Config) (render.Resolved, []netstate.Interface
 	}
 	for _, i := range ifs {
 		// A tunnel that carries the default route is somebody's internet, not a part of the home.
-		if i.Kind == "container" && i.Master == "" || i.Kind == "tunnel" && !i.HasDefault && i.Name != render.VPNLink || i.Kind == "macvlan" && role[i.Parent] == config.RoleLAN {
+		if i.Kind == "container" && i.Master == "" || i.Kind == "tunnel" && !i.HasDefault && i.Name != render.VPNLink && !strings.HasPrefix(i.Name, render.TunnelPrefix) || i.Kind == "macvlan" && role[i.Parent] == config.RoleLAN {
 			if i.Kind != "container" || !strings.HasPrefix(i.Name, "veth") {
 				r.Trusted = append(r.Trusted, i.Name)
 			}
@@ -340,6 +341,11 @@ func (e *Engine) resolve(c config.Config) (render.Resolved, []netstate.Interface
 			}
 			r.Links = append(r.Links, l)
 		}
+	}
+	for i, t := range c.Tunnels {
+		name, a := render.TunnelName(t), netip.MustParsePrefix(t.Address)
+		r.WAN = append(r.WAN, name)
+		r.Links = append(r.Links, render.Link{WAN: config.WAN{MAC: t.Path(), Name: t.Name}, Interface: name, Address: a.Addr().String(), Tunnel: &c.Tunnels[i]})
 	}
 	var missing []string
 	for _, n := range c.Networks {
@@ -447,7 +453,12 @@ func (e *Engine) plan(ctx context.Context, c config.Config, found map[string][]s
 	if c.DNS.Force && c.DNS.Mode != config.ServiceBuiltin && !netstate.PortInUse(53) {
 		fail("Devices cannot be made to use this router's DNS: no DNS server runs on it.")
 	}
-	if len(r.Links) < 2 && c.Balance {
+	for _, t := range c.Tunnels {
+		if _, ok := e.secrets()[t.Own]; !ok {
+			fail("The private key of %s is not on this router. Remove it and import the provider's file again.", t.Name)
+		}
+	}
+	if len(r.Links)-len(c.Tunnels) < 2 && c.Balance {
 		warn("Only one internet connection is plugged in, so there is nothing to spread devices over yet.")
 	}
 	p.NFT = render.NFT(r)
@@ -482,7 +493,7 @@ func (e *Engine) plan(ctx context.Context, c config.Config, found map[string][]s
 	for _, m := range missing {
 		warn("%s: its network card is not plugged in. The network starts when the card returns.", m)
 	}
-	if len(r.WAN) == 0 {
+	if len(r.WAN) == len(c.Tunnels) {
 		warn("No connected card has the Internet role, so nothing gets internet through this router.")
 	} else if old.Mode == config.ModeObserve {
 		warn("The internet side loses access to every service on this router, except the ports you open under Firewall.%s", map[bool]string{false: " Ports published by Docker stay reachable."}[c.CloseContainers])
@@ -508,7 +519,7 @@ func (e *Engine) plan(ctx context.Context, c config.Config, found map[string][]s
 			}
 		}
 	}
-	if strict := netstate.StrictPaths(r.WAN); len(r.WAN) > 1 && len(strict) > 0 {
+	if strict := netstate.StrictPaths(r.WAN); len(r.Links) > 1 && len(strict) > 0 {
 		warn("The host drops answers on %s while another connection is in use (rp_filter=1), so failover cannot check it. Run on the host: sudo sysctl -w net.ipv4.conf.all.rp_filter=2", strings.Join(strict, ", "))
 	}
 	for _, m := range e.foreignQueues(ctx, render.Shape(r)) {
@@ -816,6 +827,7 @@ func Describe(a, b config.Config) []string {
 		}
 	}
 	diff(a.VPN.Peers, b.VPN.Peers, func(p config.Peer) (string, string) { return p.Key, "VPN device " + p.Name }, add)
+	diff(a.Tunnels, b.Tunnels, func(t config.Tunnel) (string, string) { return t.ID, "VPN provider " + t.Name }, add)
 	if a.VPN.Port != b.VPN.Port && b.VPNNetwork() != nil {
 		add("Use port %d for the VPN", b.VPN.Port)
 	}

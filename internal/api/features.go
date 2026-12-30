@@ -28,7 +28,7 @@ const (
 
 // ownerOnly names what no API key may touch: secrets, sign-in, and other people's traffic.
 func ownerOnly(path string) bool {
-	return slices.Contains([]string{"/api/keys", "/api/password", "/api/logout", "/api/notify", "/api/ddns", "/api/vpn/keys", "/api/tools/capture"}, path) ||
+	return slices.Contains([]string{"/api/keys", "/api/password", "/api/logout", "/api/notify", "/api/ddns", "/api/vpn/keys", "/api/vpn/import", "/api/tools/capture"}, path) ||
 		strings.HasPrefix(path, "/api/keys/") || strings.HasPrefix(path, "/api/notify/")
 }
 
@@ -110,7 +110,19 @@ func (s *Server) features(mux *http.ServeMux) {
 			fail(w, 500, err.Error())
 			return
 		}
-		reply(w, 200, map[string]any{"key": key, "devices": s.Engine.Remotes(r.Context())})
+		reply(w, 200, map[string]any{"key": key, "devices": s.Engine.Remotes(r.Context()), "tunnels": s.Engine.Tunnels(r.Context())})
+	})
+	mux.HandleFunc("POST /api/vpn/import", func(w http.ResponseWriter, r *http.Request) {
+		var b struct{ File string }
+		if !body(w, r, &b) {
+			return
+		}
+		t, err := s.Engine.ImportTunnel(b.File)
+		if err != nil {
+			fail(w, 400, err.Error())
+			return
+		}
+		reply(w, 200, t)
 	})
 	// The private half goes to the panel once, for the device's settings, and is not kept.
 	mux.HandleFunc("POST /api/vpn/keys", func(w http.ResponseWriter, _ *http.Request) {

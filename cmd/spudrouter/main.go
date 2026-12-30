@@ -28,6 +28,7 @@ import (
 	"github.com/rudrprasad05/spud-router/internal/names"
 	"github.com/rudrprasad05/spud-router/internal/netstate"
 	"github.com/rudrprasad05/spud-router/internal/notify"
+	"github.com/rudrprasad05/spud-router/internal/render"
 	"github.com/rudrprasad05/spud-router/internal/usage"
 	"github.com/rudrprasad05/spud-router/internal/wan"
 	"golang.org/x/sys/unix"
@@ -176,6 +177,7 @@ func serve(listen, data string) error {
 		return config.Filter{}
 	}, eng.RefreshNames)
 	go every(ctx, time.Minute, func() { reg.ResolveNames(ctx) })
+	go every(ctx, time.Minute, func() { eng.RefreshTunnels(ctx) })
 
 	hosts := []string{}
 	for _, h := range strings.Split(os.Getenv("SPUDROUTER_HOSTS"), ",") {
@@ -260,7 +262,11 @@ func watch(ctx context.Context, eng *engine.Engine, reg *devices.Registry, mon *
 						macs[i.Name] = i.MAC
 					}
 					for _, v := range reg.Count(up, down, now) {
-						use.Device(macs[v.Card], v.Device, usage.Bytes{Down: v.Down, Up: v.Up}, loc)
+						card := macs[v.Card]
+						if strings.HasPrefix(v.Card, render.TunnelPrefix) { // it leaves through the connection in use
+							card = macs[eng.Live().Active]
+						}
+						use.Device(card, v.Device, usage.Bytes{Down: v.Down, Up: v.Up}, loc)
 					}
 				}
 			}

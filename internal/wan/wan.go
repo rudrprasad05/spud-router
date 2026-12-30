@@ -450,6 +450,16 @@ func (m *Manager) decide(c config.Config, list []card, ifs []netstate.Interface)
 		}
 		health = append(health, Health{Name: k.Interface.Name, Ready: s.Connected, Internet: s.Internet, Slow: s.Slow, Over: s.Over, Stop: stop, Held: now.Before(l.held)})
 	}
+	if len(c.Tunnels) > 0 {
+		for path, s := range m.Engine.Tunnels(context.Background()) {
+			for _, t := range c.Tunnels {
+				if t.Path() == path && s.Alive() {
+					rt.Usable = append(rt.Usable, render.TunnelName(t))
+				}
+			}
+		}
+		slices.Sort(rt.Usable)
+	}
 	if managed {
 		rt.Active = Choose(health, pinned, current)
 		if rt.Active != current && rt.Active != "" {

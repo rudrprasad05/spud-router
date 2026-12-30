@@ -120,6 +120,11 @@ func (e *Engine) execute(c config.Config) error {
 			return fmt.Errorf("%s: %w", n.Name, err)
 		}
 	}
+	for _, t := range c.Tunnels {
+		if err := e.ensureTunnel(ctx, t, &want); err != nil {
+			return fmt.Errorf("%s: %w", t.Name, err)
+		}
+	}
 	if err := e.route(r); err != nil {
 		return err
 	}
@@ -366,6 +371,9 @@ func (e *Engine) drift(r render.Resolved, ifs []netstate.Interface) string {
 		}
 	}
 	if why := e.vpnDrift(ctx, r.Config); why != "" {
+		return why
+	}
+	if why := e.tunnelDrift(ctx, r.Config); why != "" {
 		return why
 	}
 	if why := e.routeDrift(r); why != "" {

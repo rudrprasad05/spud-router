@@ -73,7 +73,17 @@ func currentRules() (map[int]netlink.Rule, error) {
 func wantedRoutes(r render.Resolved) (map[int][]netlink.Route, error) {
 	out := map[int][]netlink.Route{}
 	for i, l := range r.Links {
-		if l.Subnet == "" || l.Gateway == "" || i >= maxLinks {
+		if i >= maxLinks {
+			break
+		}
+		if l.Tunnel != nil { // a tunnel has no gateway: everything goes to its other end
+			if link, err := netlink.LinkByName(l.Interface); err == nil && link.Attrs().Flags&net.FlagUp != 0 {
+				t := tableLink + i
+				out[t] = []netlink.Route{{LinkIndex: link.Attrs().Index, Dst: everything, Scope: netlink.SCOPE_LINK, Table: t, Protocol: unix.RTPROT_STATIC}}
+			}
+			continue
+		}
+		if l.Subnet == "" || l.Gateway == "" {
 			continue
 		}
 		link, err := netlink.LinkByName(l.Interface)
@@ -102,6 +112,8 @@ func wantedRoutes(r render.Resolved) (map[int][]netlink.Route, error) {
 	}
 	return out, nil
 }
+
+var everything = &net.IPNet{IP: net.IPv4zero.To4(), Mask: net.CIDRMask(0, 32)}
 
 func dst(r netlink.Route) string {
 	if r.Dst == nil {

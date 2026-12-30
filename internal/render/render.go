@@ -40,6 +40,7 @@ type Link struct {
 	Gateway   string
 	Subnet    string // its own network, for example 203.0.113.0/24
 	Address   string
+	Tunnel    *config.Tunnel // a VPN provider instead of a card
 }
 
 // Runtime is what changes without the owner editing anything: the connection in use, and who
@@ -71,6 +72,11 @@ func LinkName(parent string, vlan int) string {
 
 // VPNLink is the WireGuard interface of this router.
 const VPNLink = "spudvpn"
+
+// TunnelName is the interface of a VPN provider.
+func TunnelName(t config.Tunnel) string { return TunnelPrefix + t.ID }
+
+const TunnelPrefix = "spudc-"
 
 // WireGuard renders the settings of the VPN for the wg tool.
 func WireGuard(c config.Config, private string) string {
@@ -289,6 +295,7 @@ func NFT(r Resolved) string {
 	p("\t}")
 
 	p("\tchain dstnat {\n\t\ttype nat hook prerouting priority dstnat - 5; policy accept;")
+	tunnelDNS(p, r)
 	if r.Config.DNS.Force { // questions to servers at home are the owner's choice and stay as they are
 		p("\t\tiifname @lan ip saddr != @dns_server ip daddr != { %s } fib daddr type != local meta l4proto { tcp, udp } th dport 53 redirect to :53", private)
 	}

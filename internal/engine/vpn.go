@@ -60,6 +60,32 @@ func (e *Engine) VPNPublicKey() (string, error) {
 	return p, err
 }
 
+// wireguard creates an interface of ours, or finds it.
+func (e *Engine) wireguard(name string, mtu int, want *owned) error {
+	l, err := netlink.LinkByName(name)
+	if err != nil {
+		if !e.owned.hasLink(name) {
+			e.owned.Links = append(e.owned.Links, name)
+			if err := e.saveOwned(); err != nil {
+				return err
+			}
+		}
+		a := netlink.NewLinkAttrs()
+		a.Name, a.MTU = name, mtu
+		if err := netlink.LinkAdd(&netlink.Wireguard{LinkAttrs: a}); err != nil {
+			return fmt.Errorf("the kernel cannot create a WireGuard interface: %w", err)
+		}
+	} else if l.Type() != "wireguard" || !e.owned.hasLink(name) {
+		return fmt.Errorf("%s exists already and is not ours", name)
+	} else if l.Attrs().MTU != mtu {
+		if err := netlink.LinkSetMTU(l, mtu); err != nil {
+			return err
+		}
+	}
+	want.Links = append(want.Links, name)
+	return nil
+}
+
 // ensureVPN creates the WireGuard interface and gives it its key and devices. ensureNet then
 // adds the address and switches it on, as for any network.
 func (e *Engine) ensureVPN(ctx context.Context, c config.Config, want *owned) error {
@@ -67,23 +93,9 @@ func (e *Engine) ensureVPN(ctx context.Context, c config.Config, want *owned) er
 	if err != nil {
 		return err
 	}
-	l, err := netlink.LinkByName(render.VPNLink)
-	if err != nil {
-		if !e.owned.hasLink(render.VPNLink) {
-			e.owned.Links = append(e.owned.Links, render.VPNLink)
-			if err := e.saveOwned(); err != nil {
-				return err
-			}
-		}
-		a := netlink.NewLinkAttrs()
-		a.Name, a.MTU = render.VPNLink, 1420
-		if err := netlink.LinkAdd(&netlink.Wireguard{LinkAttrs: a}); err != nil {
-			return fmt.Errorf("the kernel cannot create a WireGuard interface: %w", err)
-		}
-	} else if l.Type() != "wireguard" || !e.owned.hasLink(render.VPNLink) {
-		return fmt.Errorf("%s exists already and is not ours", render.VPNLink)
+	if err := e.wireguard(render.VPNLink, 1420, want); err != nil {
+		return err
 	}
-	want.Links = append(want.Links, render.VPNLink)
 	// syncconf keeps the sessions of devices that did not change.
 	if out, err := run(ctx, render.WireGuard(c, private), "wg", "syncconf", render.VPNLink, "/dev/stdin"); err != nil {
 		return fmt.Errorf("WireGuard refused its settings: %s", out)
@@ -101,8 +113,8 @@ type Remote struct {
 	allowed   string
 }
 
-func dump(ctx context.Context) (port string, out []Remote, err error) {
-	s, err := run(ctx, "", "wg", "show", render.VPNLink, "dump")
+func dump(ctx context.Context, name string) (port string, out []Remote, err error) {
+	s, err := run(ctx, "", "wg", "show", name, "dump")
 	if err != nil {
 		return "", nil, err
 	}
@@ -133,7 +145,7 @@ func (e *Engine) Remotes(ctx context.Context) []Remote {
 	if c := e.Active(); c.Mode != config.ModeManaged || c.VPNNetwork() == nil {
 		return []Remote{}
 	}
-	_, l, _ := dump(ctx)
+	_, l, _ := dump(ctx, render.VPNLink)
 	return append([]Remote{}, l...)
 }
 
@@ -141,7 +153,7 @@ func (e *Engine) vpnDrift(ctx context.Context, c config.Config) string {
 	if c.VPNNetwork() == nil {
 		return ""
 	}
-	port, l, err := dump(ctx)
+	port, l, err := dump(ctx, render.VPNLink)
 	if err != nil {
 		return "the VPN interface was removed by another program"
 	}

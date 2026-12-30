@@ -58,6 +58,7 @@ type Config struct {
 	// AskNew gives devices no internet until the owner marks them as known.
 	AskNew    bool       `json:"askNew"`
 	VPN       VPN        `json:"vpn"`
+	Tunnels   []Tunnel   `json:"tunnels"`
 	Blocked   []string   `json:"blocked"` // device ids: a MAC, or "ip:<address>"
 	WANs      []WAN      `json:"wans"`    // internet connections, most wanted first
 	Paths     []Path     `json:"paths"`
@@ -293,6 +294,7 @@ func Normalize(c Config) Config {
 		c.DNS.Zones[i].Domain = strings.ToLower(strings.TrimSpace(c.DNS.Zones[i].Domain))
 	}
 	c.VPN.Peers = append([]Peer{}, c.VPN.Peers...)
+	c.Tunnels = append([]Tunnel{}, c.Tunnels...)
 	c.Blocked = append([]string{}, c.Blocked...)
 	for i := range c.Blocked {
 		c.Blocked[i] = strings.ToLower(c.Blocked[i])
@@ -592,6 +594,7 @@ func (c Config) Validate() error {
 	}
 	names = map[string]bool{}
 	c.validateVPN(bad)
+	c.validateTunnels(bad)
 	c.DNS.Filter.validate(bad)
 	for _, r := range c.Rules {
 		if names[r.Name] {
@@ -693,7 +696,7 @@ func (c Config) Validate() error {
 	seen = map[string]bool{}
 	for _, p := range c.Paths {
 		target("connection choice", p.Target)
-		if c.Interfaces[p.WAN] != RoleWAN {
+		if c.Interfaces[p.WAN] != RoleWAN && !slices.ContainsFunc(c.Tunnels, func(t Tunnel) bool { return t.Path() == p.WAN }) {
 			bad("the connection chosen for %s is not an internet connection", p.Target)
 		}
 		if seen[p.Target] {

@@ -150,6 +150,7 @@ api POST wan/used "{\"mac\":\"$wan1\",\"gb\":4}" >/dev/null; sleep 4
 api POST wan/used "{\"mac\":\"$wan\",\"gb\":11}" >/dev/null; sleep 4
 [ "$(wan_ "[l[x]['over'] for x in ('wan0','wan1')]")" = "[True, True]" ] && ok "and are used up together" || die "and are used up together"
 two=${two%%; c\[\'wans\'\]\[0\]*}
+elif [ "$scenario" = tunnel ]; then . scripts/test-tunnel.sh
 elif [ "$scenario" = strict ]; then
 seen
 L "c['limits']=[dict(target='network:guest',down=3000,up=1500),dict(target='device:$hmac',down=9000,up=0)]"
