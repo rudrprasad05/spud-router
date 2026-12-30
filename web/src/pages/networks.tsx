@@ -68,7 +68,7 @@ const DHCP = [
 ];
 
 /** A sensible range: from .100 (or the middle of small networks) to near the end. */
-function suggestRange(address: string) {
+export function suggestRange(address: string) {
   const r = range(address);
   if (!r) return { start: "", end: "" };
   const size = r.last - r.first;
@@ -94,6 +94,7 @@ function blank(config: Config, ifs: Interface[]): Network {
     address,
     access: "full",
     discover: false,
+    autoPorts: false,
     dhcp: {
       mode: "external",
       ...suggestRange(address),
@@ -239,7 +240,12 @@ function NetworkSheet({
           <SelectField
             label="Devices here can reach"
             value={n.access}
-            onChange={(v) => set({ access: v as Access })}
+            onChange={(v) =>
+              set({
+                access: v as Access,
+                autoPorts: v === "full" && n.autoPorts,
+              })
+            }
             options={ACCESS}
             hint={ACCESS.find((a) => a.value === n.access)?.hint}
           />
@@ -249,6 +255,14 @@ function NetworkSheet({
             checked={n.discover}
             onChange={(discover) => set({ discover })}
           />
+          {n.access === "full" ? (
+            <SwitchField
+              label="Devices may open ports to the internet"
+              hint="Consoles, games and file sharing ask for this (UPnP, NAT-PMP). A device can only open ports to itself. You see them under Firewall."
+              checked={n.autoPorts}
+              onChange={(autoPorts) => set({ autoPorts })}
+            />
+          ) : null}
           <SelectField
             label="Addresses are given out by (DHCP)"
             value={n.dhcp.mode}

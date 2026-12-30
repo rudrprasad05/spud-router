@@ -127,4 +127,10 @@ while p<len(b):
     assert bytes([192,168,50,42]) in f and bytes([192,168,60,77]) not in f
 assert n>=2 and p==len(b)
 Y
+api POST viewer '{"password":"looking only"}' >/dev/null
+look() { curl -s -o /dev/null -w '%{http_code}' -b "$bin/jar2" -c "$bin/jar2" -H "X-Spudrouter-Key: $(cat "$bin/key2" 2>/dev/null)" -H 'X-Spudrouter: 1' -H 'Content-Type: application/json' -X "$1" "localhost:8480/api/$2" ${3:+-d "$3"}; }
+curl -s -c "$bin/jar2" -H 'X-Spudrouter: 1' -H 'Content-Type: application/json' -d '{"password":"looking only"}' localhost:8480/api/login | jq -r .key >"$bin/key2"
+[ "$(look GET devices) $(look GET config) $(look POST pause '{}') $(look GET keys) $(look POST viewer '{"password":""}')" = "200 200 403 403 403" ] && ok "the second password only looks" || die "the second password only looks"
+api POST update '{"when":"3"}' | grep >/dev/null '"when":"3"' && [ "$(cat "$bin/data/update.when")" = 3 ] && ok "the owner chooses when updates happen" || die "the owner chooses when updates happen"
+api POST update '{"when":"$(id)"}' | grep >/dev/null error && ok "and nothing but a time" || die "and nothing but a time"
 echo "features: $pass checks passed"; cat "$bin"/*.pid | xargs -r kill 2>/dev/null || true; kill $pid

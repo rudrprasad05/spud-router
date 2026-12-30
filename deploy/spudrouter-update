@@ -77,6 +77,24 @@ old="$(sed -n 's/^SPUDROUTER_IMAGE=//p' .env | head -n 1)"
 # A router that was already in trouble must be able to get the version that fixes it.
 sick=""
 [ -z "$old" ] || [ "$(docker inspect -f '{{.State.Health.Status}}' spudrouter 2>/dev/null)" != unhealthy ] || sick=1
+# The owner chooses in the panel when updates may interrupt the internet: at any time, in the two
+# hours from a given one, or only when asked. A router in trouble does not wait.
+wish() { docker exec spudrouter sh -c "$1" 2>/dev/null | head -c 20 || true; }
+if [ -n "$old" ] && [ -z "$sick" ] && [ "${1:-}" != --retry ]; then
+  when="$(wish 'cat /data/update.when')" hour="$(date +%-H)"
+  if [ -z "$(wish 'test ! -e /data/update.now || echo yes')" ]; then
+    if [ "$when" = manual ]; then
+      note waiting "$version" "It is installed when you ask for it."
+      say "$version is ready and waits for the owner"
+      exit 0
+    elif [[ "$when" =~ ^[0-9]{1,2}$ ]] && [ $(((hour - when + 24) % 24)) -ge 2 ]; then
+      note waiting "$version" "It is installed after $when:00."
+      say "$version is ready and waits until $when:00"
+      exit 0
+    fi
+  fi
+fi
+wish 'rm -f /data/update.now' >/dev/null
 say "installing $version"
 docker pull -q "$image" >/dev/null || bad "cannot download the image. $current keeps running."
 # The files beside the image belong to the same signed release. They change together, and go

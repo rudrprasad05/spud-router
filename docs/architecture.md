@@ -32,6 +32,7 @@ and DNS pause for those seconds.
 | `internal/usage` | Data totals per day |
 | `internal/devices`, `internal/monitor` | Discovery, traffic, latency |
 | `internal/names`, `internal/mdns` | Encrypted DNS and block lists for dnsmasq; device announcements between networks |
+| `internal/shield`, `internal/portmap`, `internal/flows` | Address lists; ports that devices open; live connections |
 | `internal/exposure`, `internal/tools` | What the internet reaches; ping, trace, wake, record |
 | `internal/notify`, `internal/ddns` | Messages and public names. Their secrets stay out of backups |
 | `internal/api`, `internal/auth`, `internal/webui` | Panel server |
@@ -90,6 +91,19 @@ The VPN is an ordinary network whose card is the WireGuard interface `spudvpn`. 
 device's private key, shows it once and forgets it. The router's own key is in `/data/vpn.json` and
 in no backup. Source addresses of the VPN are only accepted from its interface.
 
+### VPN providers
+
+Each provider is an interface `spudc-<id>` with a routing table of its own. It is used only by the
+devices and networks that name it. Their DNS questions are sent to the provider's server, so they do
+not show up at the internet provider. Keys are in `/data/tunnels.json` and in no backup.
+
+## Address lists and open ports
+
+Lists and country ranges are loaded into nft sets every day. The last ones stay in force when a
+download fails. Lists work in both directions, countries only for connections from outside.
+A device may open ports only to itself, only in a network with full access that allows it, and never
+one that is already in use. Such a port ends with its lease.
+
 ## DNS
 
 dnsmasq answers. Two things it cannot do are done beside it: a forwarder on `127.8.4.80:5300`
@@ -146,7 +160,9 @@ Before anything is set up, a machine with one card also accepts its own private 
 
 A session has two halves. The cookie alone is not enough, because browsers send it to every program
 on the same address, whatever the port. The other half stays in the storage of the panel's own port.
-Five wrong passwords lock out that address for a minute, not everybody.
+A code from an authenticator app (RFC 6238) can be required as well, and each works once. The second
+password opens a session that may only read. `reset-password` on the machine removes both.
+Five wrong passwords or codes lock out that address for a minute, not everybody.
 
 HTTPS works on the same port. The router signs its own certificate with an authority that is limited
 to private addresses and local names. To use your own, put `cert.pem` and `key.pem` in `tls` inside
@@ -161,6 +177,6 @@ never forwards unfiltered. It needs `nft` on the host and does nothing without i
 
 - IPv4 only. IPv6 is not routed.
 - Traffic charts are kept in memory: 10 minutes in detail, 24 hours by minute. Data totals are written to disk every minute, so a power cut can lose that much.
-- One connection is used at a time. Load is not spread over several.
+- Balancing spreads devices over connections. A single download does not get faster.
 - `ip_forward` must be on. Docker does this on the host by default. With several connections, `rp_filter` must be 0 or 2. The panel warns otherwise.
 - Not tested on real hardware beyond one Raspberry Pi 5.

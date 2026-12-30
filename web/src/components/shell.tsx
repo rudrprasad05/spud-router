@@ -62,7 +62,7 @@ const NAV = [
     icon: Network,
   },
   { group: "Configure", to: "/dns", label: "DNS & blocking", icon: BookText },
-  { group: "Configure", to: "/vpn", label: "Remote access", icon: KeyRound },
+  { group: "Configure", to: "/vpn", label: "VPN", icon: KeyRound },
   { group: "Configure", to: "/firewall", label: "Firewall", icon: Shield },
   {
     group: "Configure",
@@ -196,7 +196,12 @@ function ConfirmBanner() {
 /** The updater runs on the host, where nobody looks. Say here when it cannot do its job. */
 function UpdateBanner() {
   const u = useStatus().data?.update;
-  if (!u || u.state === "current" || (u.state === "updated" && !u.text))
+  if (
+    !u ||
+    u.state === "current" ||
+    u.state === "waiting" ||
+    (u.state === "updated" && !u.text)
+  )
     return null;
   return (
     <div role="status" className={cn(banner, "bg-warning-soft text-warning")}>
@@ -210,6 +215,15 @@ function UpdateBanner() {
           sudo /opt/spudrouter/spudrouter-update --retry
         </span>
       ) : null}
+    </div>
+  );
+}
+
+function ViewerBanner() {
+  if (!useSession().data?.viewer) return null;
+  return (
+    <div role="status" className={cn(banner, "bg-muted text-muted-foreground")}>
+      You may look, but only the owner can change something.
     </div>
   );
 }
@@ -437,6 +451,7 @@ function Frame() {
               The configuration is not fully active: {status.data.engine.error}
             </div>
           ) : null}
+          <ViewerBanner />
           <UpdateBanner />
           <ConfirmBanner />
           <DraftBanner onReview={() => setReview(true)} />

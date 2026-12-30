@@ -1,5 +1,7 @@
 import { useRef, useState } from "react";
 import { toast } from "sonner";
+import { renderSVG } from "uqr";
+import changelog from "../../../CHANGELOG.md?raw";
 import { LoadingRows, Page, PageHeader, Panel } from "@/components/kana/page";
 import { RelTime } from "@/components/kana/time";
 import { SelectField, TextField } from "@/components/field";
@@ -13,6 +15,9 @@ import {
   type Config,
   inside,
   type Reservation,
+  useSecond,
+  useSession,
+  useUpdate,
 } from "@/lib/api";
 import { useDraft } from "@/lib/draft";
 
@@ -26,7 +31,7 @@ function Mode() {
     Object.values(config.interfaces).includes("wan");
   return (
     <div className="flex flex-wrap items-center gap-4">
-      <p className="min-w-0 flex-1 text-[13px] text-muted-foreground">
+      <p className="min-w-0 flex-1 basis-64 text-[13px] text-muted-foreground">
         {managed
           ? "spudrouter owns its own firewall table, VLANs and addresses. Going back to observe mode removes exactly those, and leaves the host as it was."
           : !s.canManage
@@ -273,7 +278,258 @@ function History() {
   );
 }
 
+/** Asks for a code when an authenticator app protects the account. */
+function Code({
+  value,
+  onChange,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+}) {
+  return (
+    <TextField
+      label="Code from your authenticator app"
+      mono
+      inputMode="numeric"
+      autoComplete="one-time-code"
+      value={value}
+      onChange={onChange}
+    />
+  );
+}
+
+function Second() {
+  const q = useSecond();
+  const [fresh, setFresh] = useState<{ secret: string; link: string } | null>(
+    null,
+  );
+  const [code, setCode] = useState("");
+  const [password, setPassword] = useState("");
+  const send = async (body: object, ok: string) => {
+    try {
+      await api("POST", "second", body);
+      setFresh(null);
+      setCode("");
+      setPassword("");
+      toast.success(ok);
+    } catch (e) {
+      toast.error((e as Error).message);
+    }
+    await q.refetch();
+  };
+  if (!q.data) return <LoadingRows rows={1} />;
+  if (q.data.app)
+    return (
+      <form
+        className="grid items-end gap-4 sm:grid-cols-3"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void send({ off: true, password, code }, "Switched off");
+        }}
+      >
+        <TextField
+          label="Password"
+          type="password"
+          autoComplete="current-password"
+          value={password}
+          onChange={setPassword}
+        />
+        <Code value={code} onChange={setCode} />
+        <Button
+          type="submit"
+          variant="outline"
+          className="justify-self-start"
+          disabled={!password || !code}
+        >
+          Switch off
+        </Button>
+      </form>
+    );
+  if (!fresh)
+    return (
+      <Button
+        variant="outline"
+        onClick={async () => {
+          try {
+            setFresh(await api("POST", "second/new"));
+          } catch (e) {
+            toast.error((e as Error).message);
+          }
+        }}
+      >
+        Set up an authenticator app
+      </Button>
+    );
+  return (
+    <form
+      className="flex flex-wrap items-start gap-6"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void send({ secret: fresh.secret, code }, "Switched on");
+      }}
+    >
+      <div
+        role="img"
+        aria-label="QR code for the authenticator app"
+        className="size-48 overflow-hidden rounded-md border bg-white p-2 [&_svg]:size-full"
+        dangerouslySetInnerHTML={{
+          __html: renderSVG(fresh.link, { border: 2 }),
+        }}
+      />
+      <div className="flex min-w-0 flex-1 flex-col items-start gap-4 text-[13px]">
+        <p>
+          Scan this with an app such as Aegis, 2FAS or Google Authenticator, or
+          enter <span className="figures break-all">{fresh.secret}</span>. Then
+          enter the code it shows.
+        </p>
+        <Code value={code} onChange={setCode} />
+        <Button type="submit" disabled={!code}>
+          Switch on
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+function Viewer() {
+  const q = useSecond();
+  const [password, setPassword] = useState("");
+  const send = async (pw: string, ok: string) => {
+    try {
+      await api("POST", "viewer", { password: pw });
+      setPassword("");
+      toast.success(ok);
+    } catch (e) {
+      toast.error((e as Error).message);
+    }
+    await q.refetch();
+  };
+  if (!q.data) return <LoadingRows rows={1} />;
+  return (
+    <form
+      className="flex flex-wrap items-end gap-3"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void send(password, "Password for looking set");
+      }}
+    >
+      <TextField
+        label={
+          q.data.viewer ? "New password for looking" : "Password for looking"
+        }
+        type="password"
+        autoComplete="new-password"
+        value={password}
+        onChange={setPassword}
+        hint="At least 10 characters, and not your own."
+      />
+      <div className="flex gap-2 pb-[22px]">
+        <Button type="submit" variant="outline" disabled={password.length < 10}>
+          {q.data.viewer ? "Change" : "Set"}
+        </Button>
+        {q.data.viewer ? (
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => send("", "Removed")}
+          >
+            Remove
+          </Button>
+        ) : null}
+      </div>
+    </form>
+  );
+}
+
+function Updates() {
+  const q = useUpdate();
+  const s = useStatus().data;
+  const [all, setAll] = useState(false);
+  if (!q.data || !s) return <LoadingRows rows={2} />;
+  const send = async (body: object, ok: string) => {
+    try {
+      await api("POST", "update", body);
+      toast.success(ok);
+    } catch (e) {
+      toast.error((e as Error).message);
+    }
+    await q.refetch();
+  };
+  const waiting = s.update?.state === "waiting";
+  const notes = changelog
+    .split(/^## /m)
+    .slice(1)
+    .map((t) => ({ version: t.slice(0, t.indexOf("\n")).trim(), text: t }));
+  return (
+    <div className="flex flex-col gap-5">
+      <div className="grid items-start gap-4 sm:grid-cols-2">
+        <SelectField
+          label="Install updates"
+          value={q.data.when}
+          onChange={(when) => send({ when }, "Saved")}
+          options={[
+            { value: "any", label: "At any time" },
+            ...Array.from({ length: 24 }, (_, h) => ({
+              value: String(h),
+              label: `Between ${h}:00 and ${(h + 2) % 24}:00`,
+            })),
+            { value: "manual", label: "Only when I ask" },
+          ]}
+          hint="An update interrupts DHCP and DNS for a few seconds. Routing goes on. The clock is that of the machine."
+        />
+        <div className="flex flex-col items-start gap-2 text-[13px] sm:pt-[22px]">
+          <span>
+            {waiting
+              ? `${s.update?.version} is ready.`
+              : `Running ${s.version}.`}
+          </span>
+          {waiting ? (
+            <Button
+              disabled={q.data.asked}
+              onClick={() =>
+                send({ now: true }, "It is installed within the hour")
+              }
+            >
+              {q.data.asked ? "Installed within the hour" : "Install"}
+            </Button>
+          ) : null}
+        </div>
+      </div>
+      <div className="flex flex-col gap-4 text-[13px]">
+        {notes.slice(0, all ? undefined : 1).map((n) => (
+          <section key={n.version}>
+            <h3 className="font-medium">{n.version}</h3>
+            <div className="mt-1 text-muted-foreground">
+              {n.text
+                .split("\n")
+                .slice(1)
+                .filter((l) => l.trim())
+                .map((l, i) => (
+                  <p key={i} className={l.startsWith("- ") ? "pl-3" : ""}>
+                    {l.replace(/^### /, "").replace(/\*\*|`/g, "")}
+                  </p>
+                ))}
+            </div>
+          </section>
+        ))}
+        {!all ? (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="self-start"
+            onClick={() => setAll(true)}
+          >
+            Earlier versions
+          </Button>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
 function Password() {
+  const app = useSecond().data?.app;
+  const [code, setCode] = useState("");
   const [current, setCurrent] = useState("");
   const [password, setPassword] = useState("");
   return (
@@ -282,7 +538,8 @@ function Password() {
       onSubmit={async (e) => {
         e.preventDefault();
         try {
-          await signIn("password", { current, password });
+          await signIn("password", { current, password, code });
+          setCode("");
           setCurrent("");
           setPassword("");
           toast.success("Password changed. Other browsers are signed out.");
@@ -306,6 +563,7 @@ function Password() {
         onChange={setPassword}
         hint="At least 10 characters."
       />
+      {app ? <Code value={code} onChange={setCode} /> : null}
       <Button
         type="submit"
         variant="outline"
@@ -323,7 +581,7 @@ function Secure() {
   if (!s) return <LoadingRows rows={1} />;
   return (
     <div className="flex flex-wrap items-center gap-4">
-      <p className="min-w-0 flex-1 text-[13px] text-muted-foreground">
+      <p className="min-w-0 flex-1 basis-64 text-[13px] text-muted-foreground">
         {s.secure
           ? "This connection is encrypted."
           : "This connection is not encrypted, so others on your network could read your password. HTTPS works at the same address and port."}{" "}
@@ -350,9 +608,15 @@ function Secure() {
 }
 
 export function SettingsPage() {
+  const viewer = useSession().data?.viewer;
   return (
     <Page>
       <PageHeader title="Settings" />
+      {!viewer ? (
+        <Panel title="Updates">
+          <Updates />
+        </Panel>
+      ) : null}
       <Panel title="Operating mode">
         <Mode />
       </Panel>
@@ -383,9 +647,25 @@ export function SettingsPage() {
       <Panel title="Encrypted connection">
         <Secure />
       </Panel>
-      <Panel title="Password">
-        <Password />
-      </Panel>
+      {!viewer ? (
+        <>
+          <Panel title="Password">
+            <Password />
+          </Panel>
+          <Panel
+            title="Authenticator app"
+            description="Signing in then needs your password and a code from your phone. If you lose the phone, reset the password on the machine."
+          >
+            <Second />
+          </Panel>
+          <Panel
+            title="Look, but not touch"
+            description="A second password for people who may look at the panel and change nothing. They do not see secrets or what a device connects to."
+          >
+            <Viewer />
+          </Panel>
+        </>
+      ) : null}
     </Page>
   );
 }

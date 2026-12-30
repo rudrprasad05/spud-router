@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { toast } from "sonner";
 import { ArrowDown, ArrowUp, Trash2 } from "lucide-react";
 import { LoadingRows, Page, PageHeader, Panel } from "@/components/kana/page";
 import { SelectField, TextField } from "@/components/field";
@@ -13,8 +14,11 @@ import {
   validPorts,
   type Exposure,
   type Rule,
+  api,
+  useShield,
 } from "@/lib/api";
 import { useDraft } from "@/lib/draft";
+import { shortAge } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
 const PROTO = [
@@ -381,7 +385,12 @@ function Rules() {
   );
 }
 
-const KIND = { container: "Container", forward: "Forward", router: "Router" };
+const KIND = {
+  container: "Container",
+  forward: "Forward",
+  router: "Router",
+  device: "Opened by a device",
+};
 
 function Exposed() {
   const { config, edit } = useDraft();
@@ -435,9 +444,28 @@ function Exposed() {
           {open.map((p) => (
             <li
               key={p.kind + p.proto + p.port}
-              className="border-b py-2 last:border-0"
+              className="flex flex-wrap items-center gap-3 border-b py-2 last:border-0"
             >
-              {line(p)}
+              <span className="min-w-0 flex-1">{line(p)}</span>
+              {p.kind === "device" ? (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={async () => {
+                    try {
+                      await api("POST", "ports/close", {
+                        proto: p.proto,
+                        port: p.port,
+                      });
+                    } catch (x) {
+                      toast.error((x as Error).message);
+                    }
+                    await q.refetch();
+                  }}
+                >
+                  Close
+                </Button>
+              ) : null}
             </li>
           ))}
         </ul>
@@ -543,6 +571,159 @@ function AddOpen() {
   );
 }
 
+const LISTS = [
+  {
+    value: "https://www.spamhaus.org/drop/drop.txt",
+    label: "Spamhaus DROP: networks run by criminals",
+  },
+  {
+    value:
+      "https://raw.githubusercontent.com/firehol/blocklist-ipsets/master/firehol_level1.netset",
+    label: "FireHOL level 1: the worst of several lists",
+  },
+  {
+    value: "https://cinsscore.com/list/ci-badguys.txt",
+    label: "CINS Army: addresses that attack others now",
+  },
+];
+const REGIONS = new Intl.DisplayNames(["en"], { type: "region" });
+const country = (c: string) => {
+  try {
+    return REGIONS.of(c.toUpperCase()) ?? c.toUpperCase();
+  } catch {
+    return c.toUpperCase();
+  }
+};
+
+function Shield() {
+  const { config, live, edit } = useDraft();
+  const status = useShield().data;
+  const [mode, setMode] = useState<"block" | "only" | null>(null);
+  const [cc, setCc] = useState("");
+  if (!config) return null;
+  const s = config.shield;
+  const kind = mode ?? (s.only.length ? "only" : "block");
+  const code = cc.trim().toLowerCase();
+  const about = (source: string) => {
+    const x = status?.lists.find((l) => l.source === source);
+    const on = [
+      ...(live?.shield.lists ?? []),
+      ...(live?.shield.block ?? []),
+      ...(live?.shield.only ?? []),
+    ].includes(source);
+    if (!on) return "Not live yet";
+    if (x?.count)
+      return `${x.count.toLocaleString()} ranges, loaded ${shortAge(x.at * 1000)}`;
+    return x?.error ? `Not loaded: ${x.error}` : "Loading…";
+  };
+  const item = (source: string, label: string, remove: () => void) => (
+    <li
+      key={source}
+      className="flex items-center gap-3 border-b py-2 text-[13px] last:border-0"
+    >
+      <span className="min-w-0 flex-1">
+        <span className="font-medium break-all">{label}</span>
+        <span className="block text-xs text-muted-foreground">
+          {about(source)}
+        </span>
+      </span>
+      <Button
+        variant="ghost"
+        size="icon"
+        aria-label={`Remove ${label}`}
+        onClick={remove}
+      >
+        <Trash2 />
+      </Button>
+    </li>
+  );
+  return (
+    <div className="flex flex-col gap-5">
+      {status && status.in + status.out > 0 ? (
+        <p className="text-[13px]">
+          Stopped since the last change: {status.in.toLocaleString()} from
+          outside, {status.out.toLocaleString()} from your devices.
+        </p>
+      ) : null}
+      <ul>
+        {s.lists.map((u) =>
+          item(u, LISTS.find((l) => l.value === u)?.label ?? u, () =>
+            edit(
+              (c) =>
+                void (c.shield.lists = c.shield.lists.filter((x) => x !== u)),
+            ),
+          ),
+        )}
+        {s[kind].map((c1) =>
+          item(
+            c1,
+            `${kind === "block" ? "Not from" : "Only from"} ${country(c1)}`,
+            () =>
+              edit(
+                (c) =>
+                  void (c.shield[kind] = c.shield[kind].filter(
+                    (x) => x !== c1,
+                  )),
+              ),
+          ),
+        )}
+      </ul>
+      <div className="grid items-start gap-4 sm:grid-cols-2">
+        <SelectField
+          label="Add a list of attackers"
+          value=""
+          onChange={(v) => v && edit((c) => void c.shield.lists.push(v))}
+          options={LISTS.filter((l) => !s.lists.includes(l.value))}
+          hint="Nothing gets in from these addresses, and no device reaches them."
+        />
+        <SelectField
+          label="Countries"
+          value={kind}
+          onChange={(v) => {
+            const to = v as "block" | "only";
+            setMode(to);
+            edit((c) => {
+              const l = [...c.shield.block, ...c.shield.only];
+              c.shield = { ...c.shield, block: [], only: [], [to]: l };
+            });
+          }}
+          options={[
+            { value: "block", label: "Keep these out" },
+            { value: "only", label: "Let only these in" },
+          ]}
+          hint="For connections from outside to your open ports. Your devices can visit any country."
+        />
+        <form
+          className="flex items-end gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            edit((c) => {
+              if (!c.shield[kind].includes(code)) c.shield[kind].push(code);
+            });
+            setCc("");
+          }}
+        >
+          <TextField
+            label="Country code"
+            mono
+            value={cc}
+            onChange={setCc}
+            maxLength={2}
+            placeholder="fj"
+          />
+          <Button
+            type="submit"
+            variant="outline"
+            disabled={!/^[a-z]{2}$/.test(code)}
+          >
+            Add {/^[a-z]{2}$/.test(code) ? country(code) : ""}
+          </Button>
+        </form>
+      </div>
+    </div>
+  );
+}
+
 export function FirewallPage() {
   const { config, edit } = useDraft();
   const devices = useDevices().data;
@@ -563,6 +744,12 @@ export function FirewallPage() {
         description="What strangers can reach right now."
       >
         <Exposed />
+      </Panel>
+      <Panel
+        title="Keep out"
+        description="Known attackers and whole countries. Lists are renewed every day."
+      >
+        <Shield />
       </Panel>
       <Panel
         title="Rules between networks"

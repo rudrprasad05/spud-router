@@ -6,13 +6,16 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/rudrprasad05/spud-router/internal/auth"
 	"github.com/rudrprasad05/spud-router/internal/config"
 	"github.com/rudrprasad05/spud-router/internal/ddns"
 	"github.com/rudrprasad05/spud-router/internal/engine"
@@ -32,8 +35,25 @@ const (
 
 // ownerOnly names what no API key may touch: secrets, sign-in, and other people's traffic.
 func ownerOnly(path string) bool {
-	return slices.Contains([]string{"/api/keys", "/api/password", "/api/logout", "/api/notify", "/api/ddns", "/api/vpn/keys", "/api/vpn/import", "/api/tools/capture", "/api/connections"}, path) ||
+	return slices.Contains([]string{"/api/keys", "/api/password", "/api/second", "/api/second/new", "/api/viewer", "/api/update", "/api/logout", "/api/notify", "/api/ddns", "/api/vpn/keys", "/api/vpn/import", "/api/tools/capture", "/api/connections"}, path) ||
 		strings.HasPrefix(path, "/api/keys/") || strings.HasPrefix(path, "/api/notify/")
+}
+
+// When updates may be installed: "any", "manual", or the hour at which a window of two hours
+// starts. The updater on the host reads this file and the one that asks for an update now.
+var whenRE = regexp.MustCompile(`^(any|manual|[0-9]|1[0-9]|2[0-3])$`)
+
+func (s *Server) when() string {
+	b, _ := os.ReadFile(filepath.Join(s.Data, "update.when"))
+	if w := strings.TrimSpace(string(b)); whenRE.MatchString(w) {
+		return w
+	}
+	return "any"
+}
+
+func (s *Server) asked() bool {
+	_, err := os.Stat(filepath.Join(s.Data, "update.now"))
+	return err == nil
 }
 
 var countRE = regexp.MustCompile(`counter shield_(in|out) \{\s*packets (\d+)`)
@@ -186,6 +206,66 @@ func (s *Server) features(mux *http.ServeMux) {
 			return
 		}
 		reply(w, 200, map[string]string{"private": private, "public": public})
+	})
+	mux.HandleFunc("GET /api/second", func(w http.ResponseWriter, _ *http.Request) { reply(w, 200, s.Auth.Second()) })
+	mux.HandleFunc("POST /api/second/new", func(w http.ResponseWriter, r *http.Request) {
+		secret, link := auth.NewSecret(r.Host)
+		reply(w, 200, map[string]string{"secret": secret, "link": link})
+	})
+	second := func(w http.ResponseWriter, err error, text string) {
+		if err != nil {
+			m := err.Error()
+			fail(w, 400, strings.ToUpper(m[:1])+m[1:]+".")
+			return
+		}
+		s.Log.Add("info", "security", text)
+		reply(w, 200, s.Auth.Second())
+	}
+	mux.HandleFunc("POST /api/second", func(w http.ResponseWriter, r *http.Request) {
+		var b struct {
+			Off                    bool
+			Secret, Code, Password string
+		}
+		if !body(w, r, &b) {
+			return
+		}
+		if b.Off {
+			second(w, s.Auth.DisableApp(remote(r).String(), b.Password, b.Code), "Signing in needs only the password again.")
+			return
+		}
+		second(w, s.Auth.EnableApp(b.Secret, b.Code), "Signing in needs a code from an authenticator app now.")
+	})
+	mux.HandleFunc("POST /api/viewer", func(w http.ResponseWriter, r *http.Request) {
+		var b struct{ Password string }
+		if body(w, r, &b) {
+			second(w, s.Auth.SetViewer(b.Password), map[bool]string{true: "The password for looking was removed.", false: "A password for looking was set."}[b.Password == ""])
+		}
+	})
+	mux.HandleFunc("GET /api/update", func(w http.ResponseWriter, _ *http.Request) {
+		reply(w, 200, map[string]any{"when": s.when(), "asked": s.asked()})
+	})
+	mux.HandleFunc("POST /api/update", func(w http.ResponseWriter, r *http.Request) {
+		var b struct {
+			When string
+			Now  bool
+		}
+		if !body(w, r, &b) {
+			return
+		}
+		var err error
+		if b.Now {
+			err = os.WriteFile(filepath.Join(s.Data, "update.now"), nil, 0o600)
+		} else if !whenRE.MatchString(b.When) {
+			fail(w, 400, "Choose any time, an hour, or by hand.")
+			return
+		} else {
+			err = os.WriteFile(filepath.Join(s.Data, "update.when"), []byte(b.When+"\n"), 0o600)
+		}
+		if err != nil {
+			fail(w, 500, err.Error())
+			return
+		}
+		reply(w, 200, map[string]any{"when": s.when(), "asked": s.asked()})
 	})
 	mux.HandleFunc("GET /api/keys", func(w http.ResponseWriter, _ *http.Request) { reply(w, 200, s.Auth.Keys()) })
 	mux.HandleFunc("POST /api/keys", func(w http.ResponseWriter, r *http.Request) {

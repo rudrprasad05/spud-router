@@ -33,12 +33,33 @@ var (
 	ErrToken  = errors.New("wrong setup code")
 	ErrShort  = errors.New("use at least 10 characters")
 	ErrSetup  = errors.New("setup is already done")
+	ErrCode   = errors.New("enter the code from your authenticator app")
+	ErrBad    = errors.New("this code is not right")
 )
 
 type record struct {
 	Salt string `json:"salt"`
 	Hash string `json:"hash"`
 	Iter int    `json:"iterations"`
+	// Secret of the authenticator app, and the last code used, which cannot be used again.
+	Secret string `json:"secret,omitempty"`
+	Step   int64  `json:"step,omitempty"`
+	// Viewer is a second password that shows everything and changes nothing.
+	Viewer *record `json:"viewer,omitempty"`
+}
+
+func (r record) fits(pw string) bool {
+	salt, _ := hex.DecodeString(r.Salt)
+	return subtle.ConstantTimeCompare([]byte(hex.EncodeToString(derive(pw, salt, r.Iter))), []byte(r.Hash)) == 1
+}
+
+func newRecord(pw string) (record, error) {
+	if len(pw) < MinLength {
+		return record{}, ErrShort
+	}
+	salt := make([]byte, 16)
+	_, _ = rand.Read(salt)
+	return record{Salt: hex.EncodeToString(salt), Hash: hex.EncodeToString(derive(pw, salt, iterations)), Iter: iterations}, nil
 }
 
 type Auth struct {
@@ -141,11 +162,12 @@ type Session struct{ Token, Key string }
 type session struct {
 	key  [32]byte
 	ends time.Time
+	view bool
 }
 
-func (a *Auth) open() Session {
+func (a *Auth) open(view bool) Session {
 	s := Session{random(), random()}
-	a.sessions[sha256.Sum256([]byte(s.Token))] = session{sha256.Sum256([]byte(s.Key)), time.Now().Add(sessionTTL)}
+	a.sessions[sha256.Sum256([]byte(s.Token))] = session{sha256.Sum256([]byte(s.Key)), time.Now().Add(sessionTTL), view}
 	return s
 }
 
@@ -166,61 +188,86 @@ func (a *Auth) Setup(from, token, pw string) (Session, error) {
 		return Session{}, err
 	}
 	_ = os.Remove(filepath.Join(a.dir, "setup-code"))
-	return a.open(), nil
+	return a.open(false), nil
 }
 
 func (a *Auth) set(pw string) error {
-	if len(pw) < MinLength {
-		return ErrShort
+	r, err := newRecord(pw)
+	if err != nil {
+		return err
 	}
-	salt := make([]byte, 16)
-	_, _ = rand.Read(salt)
-	r := &record{hex.EncodeToString(salt), hex.EncodeToString(derive(pw, salt, iterations)), iterations}
+	if a.rec != nil {
+		r.Secret, r.Step, r.Viewer = a.rec.Secret, a.rec.Step, a.rec.Viewer
+	}
+	return a.store(r)
+}
+
+func (a *Auth) store(r record) error {
 	if err := events.WriteJSON(filepath.Join(a.dir, "auth.json"), r); err != nil {
 		return err
 	}
-	a.rec = r
+	a.rec = &r
 	return nil
 }
 
 // check hashes outside the main lock: a guesser must not slow down people who are signed in.
-func (a *Auth) check(from, pw string) error {
+func (a *Auth) check(from, pw, code string) (view bool, err error) {
 	a.hashing.Lock()
 	defer a.hashing.Unlock()
 	a.mu.Lock()
 	rec, locked := a.rec, a.locked(from)
 	a.mu.Unlock()
 	if locked {
-		return ErrLocked
+		return false, ErrLocked
 	}
 	if rec == nil {
-		return ErrWrong
+		return false, ErrWrong
 	}
-	salt, _ := hex.DecodeString(rec.Salt)
-	ok := subtle.ConstantTimeCompare([]byte(hex.EncodeToString(derive(pw, salt, rec.Iter))), []byte(rec.Hash)) == 1
+	ok := rec.fits(pw)
+	if !ok && rec.Viewer != nil {
+		view = rec.Viewer.fits(pw)
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if !ok {
+	if !ok && !view {
 		a.fail(from)
-		return ErrWrong
+		return false, ErrWrong
+	}
+	if ok && a.rec.Secret != "" {
+		if code == "" {
+			return false, ErrCode
+		}
+		step, fits := codeFits(a.rec.Secret, code, time.Now(), a.rec.Step)
+		if !fits {
+			a.fail(from)
+			return false, ErrBad
+		}
+		r := *a.rec
+		r.Step = step
+		if err := a.store(r); err != nil {
+			return false, err
+		}
 	}
 	delete(a.tries, from)
-	return nil
+	return view, nil
 }
 
-func (a *Auth) Login(from, pw string) (Session, error) {
-	if err := a.check(from, pw); err != nil {
+func (a *Auth) Login(from, pw, code string) (Session, error) {
+	view, err := a.check(from, pw, code)
+	if err != nil {
 		return Session{}, err
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.open(), nil
+	return a.open(view), nil
 }
 
 // Change replaces the password and signs out every session, then opens a new one.
-func (a *Auth) Change(from, old, pw string) (Session, error) {
-	if err := a.check(from, old); err != nil {
+func (a *Auth) Change(from, old, code, pw string) (Session, error) {
+	if view, err := a.check(from, old, code); err != nil {
 		return Session{}, err
+	} else if view {
+		return Session{}, ErrWrong
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -228,11 +275,11 @@ func (a *Auth) Change(from, old, pw string) (Session, error) {
 		return Session{}, err
 	}
 	a.sessions = map[[32]byte]session{}
-	return a.open(), nil
+	return a.open(false), nil
 }
 
-// Valid needs both halves of a session.
-func (a *Auth) Valid(token, key string) bool {
+// Valid needs both halves of a session. view tells that it may only look.
+func (a *Auth) Valid(token, key string) (view, ok bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	now := time.Now()
@@ -243,7 +290,7 @@ func (a *Auth) Valid(token, key string) bool {
 	}
 	s, ok := a.sessions[sha256.Sum256([]byte(token))]
 	k := sha256.Sum256([]byte(key))
-	return ok && subtle.ConstantTimeCompare(s.key[:], k[:]) == 1
+	return s.view, ok && subtle.ConstantTimeCompare(s.key[:], k[:]) == 1
 }
 
 func (a *Auth) Logout(t string) {

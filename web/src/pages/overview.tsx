@@ -170,13 +170,13 @@ export function OverviewPage() {
           <div className="min-w-0 flex-1">
             <h2 className="text-base">Your router settings are untouched</h2>
             <p className="max-w-2xl text-[13px] text-muted-foreground">
-              spudrouter is only watching. Give the cards a role, describe your
-              networks, then let it take over. You see every change first, and
-              it undoes itself unless you confirm it.
+              spudrouter is only watching. Answer a few questions, and let it
+              take over when you are ready. You see every change first, and it
+              undoes itself unless you confirm it.
             </p>
           </div>
-          <Button onClick={() => go("/interfaces")}>
-            Start with the cards <ArrowRight />
+          <Button onClick={() => go("/start")}>
+            Set up <ArrowRight />
           </Button>
         </div>
       ) : null}

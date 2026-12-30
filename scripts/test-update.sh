@@ -12,7 +12,8 @@ cat >"$t/bin/docker" <<'D'
 img="$(sed -n 's/^SPUDROUTER_IMAGE=//p' "$SPUDROUTER_HOME/.env")"; n="${img: -1}"
 case "$1" in
   inspect) [ -e "$FAKE/broken-$n" ] && echo unhealthy || echo healthy ;;
-  exec) case "$*" in *"spudrouter version") echo "v0.0.$n" ;; *update.json*) cat >"$FAKE/note" ;; esac ;;
+  exec) case "$*" in *"spudrouter version") echo "v0.0.$n" ;; *update.json*) cat >"$FAKE/note" ;;
+    *update.when*) cat "$FAKE/when" 2>/dev/null ;; *"rm -f"*) rm -f "$FAKE/now" ;; *update.now*) [ ! -e "$FAKE/now" ] || echo yes ;; esac ;;
 esac
 D
 chmod +x "$t/bin/docker"
@@ -36,7 +37,11 @@ touch "$t/broken-4"; rel 4
 check "reports an unhealthy release" not upd; check "  and goes back" is 2
 check "  and tells the panel" grep -q '"state":"failed","version":"v0.0.4"' "$t/note"
 upd; check "holds the failed release back" grep -q "held back" "$t/out"
-rel 5; upd; check "installs the fixed release" is 5
+h=$(date +%-H); echo $(((h + 3) % 24)) >"$t/when"; rel 5; upd; check "waits for the chosen hour" is 2
+check "  and tells the panel" grep -q '"state":"waiting","version":"v0.0.5"' "$t/note"
+echo manual >"$t/when"; upd; check "waits for the owner" is 2
+touch "$t/now"; upd; check "installs the fixed release when asked" is 5; check "  once" not test -e "$t/now"
+echo "$h" >"$t/when"
 openssl genpkey -algorithm ed25519 -out "$t/other"
 check "a wrong signing key cannot make a release" not "$t/repo/scripts/release/package.sh" v0.0.6 "$(img 6)" "$t/other" 2>/dev/null
 rel 6; line=$(grep -n '^__PAYLOAD__$' "$t/repo/dist/install.sh" | cut -d: -f1)

@@ -314,6 +314,12 @@ function Paths() {
     value: w.mac,
     label: w.name || `Connection ${i + 1}`,
   }));
+  lines.push(
+    ...config.tunnels.map((t) => ({
+      value: `vpn:${t.id}`,
+      label: `VPN: ${t.name}`,
+    })),
+  );
   const line = (mac: string) =>
     lines.find((l) => l.value === mac)?.label ?? mac;
   return (
@@ -322,12 +328,14 @@ function Paths() {
       description="Give a device or network its own connection. Everyone else follows the order above."
       bodyClassName="flex flex-col gap-4"
     >
-      <SwitchField
-        label="Use all connections at the same time"
-        hint="Spreads devices over every connection that works, by download limit if all have one. A single download does not get faster."
-        checked={config.balance}
-        onChange={(on) => edit((c) => void (c.balance = on))}
-      />
+      {wanOrder(config).length > 1 ? (
+        <SwitchField
+          label="Use all connections at the same time"
+          hint="Spreads devices over every connection that works, by download limit if all have one. A single download does not get faster."
+          checked={config.balance}
+          onChange={(on) => edit((c) => void (c.balance = on))}
+        />
+      ) : null}
       <ul>
         {config.paths.map((x) => (
           <li
@@ -448,7 +456,9 @@ export function InternetPage() {
           total={list.length}
         />
       ))}
-      {list.length > 1 || config.paths.length ? <Paths /> : null}
+      {list.length > 1 || config.paths.length || config.tunnels.length ? (
+        <Paths />
+      ) : null}
       {list.length > 1 ? (
         <Panel title="Switching back">
           <div className="grid items-start gap-4 sm:grid-cols-2">

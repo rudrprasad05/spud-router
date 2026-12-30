@@ -12,6 +12,7 @@ export type Network = {
   address: string;
   access: Access;
   discover: boolean;
+  autoPorts: boolean;
   dhcp: {
     mode: Service;
     start: string;
@@ -50,7 +51,7 @@ export type Exposure = {
     proto: string;
     port: number;
     last: number;
-    kind: "container" | "forward" | "router";
+    kind: "container" | "forward" | "router" | "device";
     to: string;
     name: string;
     open: boolean;
@@ -96,8 +97,35 @@ export type PublicName = {
 };
 export type Hop = { ttl: number; address: string; ms: number };
 export type Peer = { name: string; key: string; ip: string; off: boolean };
+export type Tunnel = {
+  id: string;
+  name: string;
+  address: string;
+  endpoint: string;
+  key: string;
+  own: string;
+  dns: string;
+  mtu: number;
+};
+export type Flow = {
+  ip: string;
+  to: string;
+  name: string;
+  proto: string;
+  port: number;
+  in: boolean;
+  count: number;
+  down: number;
+  up: number;
+};
+export type ShieldStatus = {
+  lists: { source: string; count: number; at: number; error: string }[];
+  in: number;
+  out: number;
+};
 export type VpnStatus = {
   key: string;
+  tunnels: Record<string, { handshake: number; down: number; up: number }>;
   devices: {
     key: string;
     endpoint: string;
@@ -126,6 +154,8 @@ export type Config = {
   forwards: Forward[];
   openPorts: OpenPort[];
   vpn: { port: number; host: string; peers: Peer[] };
+  tunnels: Tunnel[];
+  shield: { lists: string[]; block: string[]; only: string[] };
   rules: Rule[];
   closeContainers: boolean;
   containerPorts: OpenPort[];
@@ -204,6 +234,7 @@ export type Interface = {
   txBytes: number;
   errors: number;
   suggested: Role | "";
+  hasDefault: boolean;
   role: Role | "";
   master: string;
   parent: string;
@@ -259,7 +290,8 @@ export type Status = {
   connections: { used: number; limit: number } | null;
   secure: boolean;
   update: {
-    state: "current" | "updated" | "failed" | "held" | "stale" | "error";
+    state:
+      "current" | "updated" | "failed" | "held" | "waiting" | "stale" | "error";
     version: string;
     text: string;
     at: number;
@@ -300,8 +332,10 @@ const KEY = "spudrouter-key";
 const key = () => localStorage.getItem(KEY) ?? "";
 
 export async function signIn(path: string, body: unknown) {
-  const r = await api<{ key: string }>("POST", path, body);
-  localStorage.setItem(KEY, r.key);
+  const r = await api<{ key?: string; code?: boolean }>("POST", path, body);
+  if (r.code) return "code"; // the password was right, the authenticator app is asked too
+  localStorage.setItem(KEY, r.key!);
+  return "ok";
 }
 
 /** Saves a file that only a signed-in browser may read. */
@@ -358,7 +392,21 @@ const get = <T>(key: string, every: number | false) => ({
   refetchInterval: every,
 });
 export const useSession = () =>
-  useQuery(get<{ setup: boolean; signedIn: boolean }>("session", false));
+  useQuery(
+    get<{ setup: boolean; signedIn: boolean; viewer: boolean }>(
+      "session",
+      false,
+    ),
+  );
+export const useSecond = () =>
+  useQuery(get<{ app: boolean; viewer: boolean }>("second", false));
+export const useUpdate = () =>
+  useQuery(get<{ when: string; asked: boolean }>("update", 15_000));
+export const useShield = () => useQuery(get<ShieldStatus>("shield", 5000));
+export const useFlows = (device: string) =>
+  useQuery(
+    get<Flow[]>(`connections?device=${encodeURIComponent(device)}`, 5000),
+  );
 export const useStatus = () => useQuery(get<Status>("status", 3000));
 export const useInterfaces = () =>
   useQuery(get<Interface[]>("interfaces", 5000));

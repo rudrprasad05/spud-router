@@ -30,6 +30,7 @@ import {
   ipToInt,
   setLimit,
   useDevices,
+  useFlows,
   usePauses,
   type Config,
   type Device,
@@ -74,6 +75,65 @@ const filters = [
           : !d.online,
   },
 ];
+
+const SERVICE: Record<number, string> = {
+  22: "SSH",
+  53: "DNS",
+  80: "Web",
+  123: "Time",
+  443: "Web",
+  853: "DNS",
+  993: "Mail",
+  5223: "Push messages",
+  5228: "Push messages",
+};
+
+function Connections({ id }: { id: string }) {
+  const [all, setAll] = useState(false);
+  const q = useFlows(id);
+  return (
+    <section aria-label="Connections now">
+      <h3 className="mb-2 text-[13px] font-medium">Connections now</h3>
+      {q.isError ? (
+        <p className="text-xs text-muted-foreground">{q.error.message}</p>
+      ) : !q.data ? (
+        <LoadingRows rows={2} />
+      ) : !q.data.length ? (
+        <p className="text-xs text-muted-foreground">None.</p>
+      ) : (
+        <ul className="text-xs">
+          {q.data.slice(0, all ? undefined : 8).map((f) => (
+            <li
+              key={`${f.ip}${f.to}${f.proto}${f.port}${f.in}`}
+              className="flex gap-3 border-b py-1.5 last:border-0"
+            >
+              <span className="min-w-0 flex-1 break-all">
+                {f.in ? "From " : ""}
+                {f.name || f.to}
+              </span>
+              <span className="shrink-0 text-right text-muted-foreground">
+                {(f.proto !== "icmp" && SERVICE[f.port]) ||
+                  `${f.proto.toUpperCase()}${f.port ? ` ${f.port}` : ""}`}
+                {f.count > 1 ? ` ×${f.count}` : ""}
+                {f.down + f.up > 0 ? ` · ${formatBytes(f.down + f.up)}` : ""}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {!all && (q.data?.length ?? 0) > 8 ? (
+        <Button
+          variant="ghost"
+          size="sm"
+          className="mt-1"
+          onClick={() => setAll(true)}
+        >
+          Show all {q.data?.length}
+        </Button>
+      ) : null}
+    </section>
+  );
+}
 
 function DeviceSheet({
   device,
@@ -254,6 +314,7 @@ function DeviceSheet({
               ["Sent", formatBytes(device.up)],
             ]}
           />
+          <Connections id={device.id} />
         </div>
         <SheetFooter>
           <Button variant="outline" onClick={onClose}>

@@ -13,6 +13,7 @@ export function LoginPage() {
   const [code, setCode] = useState("");
   const [password, setPassword] = useState("");
   const [again, setAgain] = useState("");
+  const [app, setApp] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   if (session.data?.signedIn) return <Navigate to="/" replace />;
@@ -24,11 +25,12 @@ export function LoginPage() {
     setBusy(true);
     setError("");
     try {
-      await signIn(
+      const r = await signIn(
         setup ? "setup" : "login",
-        setup ? { code, password } : { password },
+        setup ? { code, password } : { password, code: app ?? "" },
       );
-      await qc.resetQueries();
+      if (r === "code") setApp("");
+      else await qc.resetQueries();
     } catch (err) {
       setError((err as Error).message);
     }
@@ -87,6 +89,18 @@ export function LoginPage() {
                 onChange={setAgain}
                 required
                 autoComplete="new-password"
+              />
+            ) : null}
+            {app !== null ? (
+              <TextField
+                label="Code from your authenticator app"
+                mono
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                value={app}
+                onChange={setApp}
+                required
+                autoFocus
               />
             ) : null}
             {error ? (

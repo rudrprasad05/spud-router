@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.5.0
+
+Nothing changes on a running router until you switch something on.
+
+- VPN providers. Send a device or network out through any provider that gives you a WireGuard file, with a kill switch if you want one. Its DNS questions go the same way.
+- Keep out known attackers and whole countries, with lists that renew themselves.
+- Consoles and games may open ports by themselves (UPnP and NAT-PMP), if you allow it for their network. You see each port and can close it.
+- See what a device is connected to right now.
+- Codes from an authenticator app when you sign in.
+- A second password for people who may look and not change anything.
+- Choose when updates are installed: at any time, in a window of two hours, or only when you ask. The panel shows what is new.
+- A short setup guide for a new router.
+
 ## v0.4.1
 
 v0.4.0 was tagged but never published, because its release checks could not start. Its changes are all here.

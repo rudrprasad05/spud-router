@@ -9,7 +9,7 @@ curl -H "Authorization: Bearer spud_…" http://192.168.1.1:8480/api/devices
 
 Use HTTPS (same port) when the request crosses a network you do not trust. Requests from the internet
 side are refused, with or without a key. No key can read or change notifications, public names, other
-keys or the password, or record traffic.
+keys, the password or update times, add a VPN provider, see what a device connects to, or record traffic.
 
 | Request | Result |
 | --- | --- |
@@ -24,6 +24,8 @@ keys or the password, or record traffic.
 | `POST /api/tools/wake` | `{"id":"<device>"}` |
 | `GET /api/vpn` | Remote devices: last contact and traffic |
 | `GET /api/filter` | Block lists: size, last download, errors |
+| `GET /api/shield` | Address lists and countries: size, last download, packets stopped |
+| `POST /api/ports/close` | `{"proto":"tcp","port":3074}` closes a port that a device opened |
 | `GET /api/exposure` | What the internet can reach |
 | `GET /api/config` | The configuration |
 | `POST /api/plan` | Checks a complete configuration, changes nothing |

@@ -24,6 +24,7 @@ import {
   type Access,
   type Network,
   type Peer,
+  type Tunnel,
   type VpnStatus,
 } from "@/lib/api";
 import { useDraft } from "@/lib/draft";
@@ -235,6 +236,119 @@ function Peers({ net, status }: { net: Network; status?: VpnStatus }) {
   );
 }
 
+function Providers({ status }: { status?: VpnStatus }) {
+  const { config, live, edit } = useDraft();
+  const [name, setName] = useState("");
+  const [file, setFile] = useState("");
+  const [busy, setBusy] = useState(false);
+  if (!config) return null;
+  const twice = config.tunnels.some((t) => t.name === name.trim());
+  const add = async () => {
+    setBusy(true);
+    try {
+      const t = await api<Tunnel>("POST", "vpn/import", { file });
+      edit((c) => {
+        let i = 1;
+        while (c.tunnels.some((x) => x.id === `t${i}`)) i++;
+        c.tunnels.push({ ...t, id: `t${i}`, name: name.trim() });
+      });
+      setName("");
+      setFile("");
+    } catch (e) {
+      toast.error((e as Error).message);
+    }
+    setBusy(false);
+  };
+  const state = (t: Tunnel) => {
+    const s = status?.tunnels[`vpn:${t.id}`];
+    if (!live?.tunnels.some((x) => x.id === t.id && x.own === t.own))
+      return { tone: "warning" as const, label: "Not live yet" };
+    return s && Date.now() / 1000 - s.handshake < 190
+      ? { tone: "success" as const, label: "Connected" }
+      : { tone: "destructive" as const, label: "No answer" };
+  };
+  return (
+    <Panel
+      title="VPN providers"
+      description="Send chosen devices or networks through a provider such as Mullvad or Proton. Choose who uses it under Internet."
+    >
+      <ul>
+        {config.tunnels.map((t) => {
+          const s = status?.tunnels[`vpn:${t.id}`];
+          return (
+            <li
+              key={t.id}
+              className="flex flex-wrap items-center gap-3 border-b py-2.5 text-[13px] last:border-0"
+            >
+              <span className="min-w-0 flex-1">
+                <span className="font-medium">{t.name}</span>
+                <span className="figures block text-xs text-muted-foreground">
+                  {t.endpoint}
+                  {s
+                    ? ` · ${formatBytes(s.up)} down, ${formatBytes(s.down)} up`
+                    : ""}
+                </span>
+              </span>
+              <StatusBadge status={state(t)} />
+              <Button
+                variant="ghost"
+                size="icon"
+                aria-label={`Remove ${t.name}`}
+                onClick={() =>
+                  edit((c) => {
+                    c.tunnels = c.tunnels.filter((x) => x.id !== t.id);
+                    c.paths = c.paths.filter((p) => p.wan !== `vpn:${t.id}`);
+                  })
+                }
+              >
+                <Trash2 />
+              </Button>
+            </li>
+          );
+        })}
+      </ul>
+      <form
+        className="mt-4 grid items-start gap-4 sm:grid-cols-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void add();
+        }}
+      >
+        <TextField
+          label="Name"
+          value={name}
+          onChange={setName}
+          maxLength={40}
+          placeholder="Mullvad"
+          error={twice ? "Another provider has this name." : undefined}
+        />
+        <label className="flex flex-col gap-1.5 text-[13px]">
+          <span className="font-medium">WireGuard file from the provider</span>
+          <input
+            type="file"
+            accept=".conf,text/plain"
+            className="text-xs file:mr-3 file:rounded-md file:border file:bg-card file:px-3 file:py-2 file:text-foreground"
+            onChange={async (e) =>
+              setFile((await e.target.files?.[0]?.text()) ?? "")
+            }
+          />
+          <span className="text-xs text-muted-foreground">
+            Its private key stays on this router and is in no backup.
+          </span>
+        </label>
+        <Button
+          type="submit"
+          variant="outline"
+          className="justify-self-start"
+          disabled={!name.trim() || twice || !file || busy}
+        >
+          Add provider
+        </Button>
+      </form>
+    </Panel>
+  );
+}
+
 export function VpnPage() {
   const { config, edit } = useDraft();
   const status = useVpn();
@@ -261,6 +375,7 @@ export function VpnPage() {
         address: `10.${i}.0.1/24`,
         access: "full",
         discover: false,
+        autoPorts: false,
         dhcp: { mode: "off", start: "", end: "", leaseMinutes: 0, dns: [] },
       });
       c.vpn.port ||= 51820;
@@ -269,8 +384,8 @@ export function VpnPage() {
   return (
     <Page>
       <PageHeader
-        title="Remote access"
-        description="Use your home network from anywhere, through an encrypted WireGuard tunnel."
+        title="VPN"
+        description="Reach your home from anywhere, or send devices out through a VPN provider."
         actions={
           net ? (
             <Button
@@ -350,6 +465,7 @@ export function VpnPage() {
           <Peers net={net} status={status.data} />
         </>
       )}
+      <Providers status={status.data} />
     </Page>
   );
 }

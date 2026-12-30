@@ -102,7 +102,8 @@ func (s *Server) Handler() http.Handler {
 		_, _ = w.Write(b)
 	})
 	pub.HandleFunc("GET /api/session", func(w http.ResponseWriter, r *http.Request) {
-		reply(w, 200, map[string]bool{"setup": s.Auth.SetupCode() != "", "signedIn": s.signedIn(r)})
+		view, ok := s.signedIn(r)
+		reply(w, 200, map[string]bool{"setup": s.Auth.SetupCode() != "", "signedIn": ok, "viewer": view})
 	})
 	pub.HandleFunc("POST /api/setup", func(w http.ResponseWriter, r *http.Request) {
 		var b struct{ Code, Password string }
@@ -112,9 +113,13 @@ func (s *Server) Handler() http.Handler {
 		}
 	})
 	pub.HandleFunc("POST /api/login", func(w http.ResponseWriter, r *http.Request) {
-		var b struct{ Password string }
+		var b struct{ Password, Code string }
 		if body(w, r, &b) {
-			t, err := s.Auth.Login(remote(r).String(), b.Password)
+			t, err := s.Auth.Login(remote(r).String(), b.Password, b.Code)
+			if errors.Is(err, auth.ErrCode) { // the password was right
+				reply(w, 200, map[string]bool{"code": true})
+				return
+			}
 			if err != nil {
 				s.failed.note(s.Log, remote(r).String())
 			}
@@ -130,9 +135,9 @@ func (s *Server) Handler() http.Handler {
 		reply(w, 200, struct{}{})
 	})
 	prv.HandleFunc("POST /api/password", func(w http.ResponseWriter, r *http.Request) {
-		var b struct{ Current, Password string }
+		var b struct{ Current, Password, Code string }
 		if body(w, r, &b) {
-			t, err := s.Auth.Change(remote(r).String(), b.Current, b.Password)
+			t, err := s.Auth.Change(remote(r).String(), b.Current, b.Code, b.Password)
 			s.open(w, r, t, err)
 		}
 	})
@@ -241,7 +246,15 @@ func (s *Server) Handler() http.Handler {
 	prv.HandleFunc("POST /api/rollback", act(s.Engine.Rollback))
 
 	pub.Handle("/api/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if s.signedIn(r) {
+		if view, ok := s.signedIn(r); ok {
+			if view && r.URL.Path != "/api/logout" && (r.Method != http.MethodGet || ownerOnly(r.URL.Path)) {
+				if r.Method == http.MethodGet {
+					fail(w, 403, "Only the owner can see this.")
+				} else {
+					fail(w, 403, "You may look, but only the owner can change something.")
+				}
+				return
+			}
 			prv.ServeHTTP(w, r)
 			return
 		}
@@ -257,7 +270,8 @@ func (s *Server) Handler() http.Handler {
 		}
 	}))
 	pub.HandleFunc("GET /metrics", func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := s.Auth.Key(r.Header.Get("Authorization")); !ok && !s.signedIn(r) {
+		_, in := s.signedIn(r)
+		if _, ok := s.Auth.Key(r.Header.Get("Authorization")); !ok && !in {
 			fail(w, 401, "Metrics need an API key as bearer token.")
 			return
 		}
@@ -283,7 +297,7 @@ func (s *Server) open(w http.ResponseWriter, r *http.Request, t auth.Session, er
 		code := 401
 		if errors.Is(err, auth.ErrLocked) {
 			code = 429
-		} else if errors.Is(err, auth.ErrShort) || errors.Is(err, auth.ErrSetup) {
+		} else if errors.Is(err, auth.ErrShort) || errors.Is(err, auth.ErrCode) || errors.Is(err, auth.ErrBad) || errors.Is(err, auth.ErrSetup) {
 			code = 400
 		}
 		m := err.Error()
@@ -295,9 +309,12 @@ func (s *Server) open(w http.ResponseWriter, r *http.Request, t auth.Session, er
 	reply(w, 200, map[string]string{"key": t.Key})
 }
 
-func (s *Server) signedIn(r *http.Request) bool {
+func (s *Server) signedIn(r *http.Request) (view, ok bool) {
 	c, err := r.Cookie(cookie)
-	return err == nil && s.Auth.Valid(c.Value, r.Header.Get("X-Spudrouter-Key"))
+	if err != nil {
+		return false, false
+	}
+	return s.Auth.Valid(c.Value, r.Header.Get("X-Spudrouter-Key"))
 }
 
 func remote(r *http.Request) netip.Addr {
