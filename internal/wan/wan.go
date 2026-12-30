@@ -392,6 +392,16 @@ func (l *link) worried() bool {
 	return n >= 2
 }
 
+// PlanOwner is the connection whose data plan covers w: itself, or the one it shares with.
+func PlanOwner(c config.Config, w config.WAN) config.WAN {
+	for _, o := range c.WANs {
+		if w.SharesWith != "" && o.MAC == w.SharesWith {
+			return o
+		}
+	}
+	return w
+}
+
 func (m *Manager) decide(c config.Config, list []card, ifs []netstate.Interface) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -401,14 +411,22 @@ func (m *Manager) decide(c config.Config, list []card, ifs []netstate.Interface)
 	current := engine.ActiveInterface(old, managed, ifs)
 	var health []Health
 	status := []Status{}
-	rt := render.Runtime{Stopped: []string{}, Paused: []string{}, Devices: map[string][]string{}}
+	rt := render.Runtime{Usable: []string{}, Stopped: []string{}, Paused: []string{}, Devices: map[string][]string{}}
 	pinned := ""
 	for _, k := range list {
 		l := m.links[k.WAN.MAC]
 		if l == nil {
 			return
 		}
-		used, next := m.Usage.Used(k.WAN.MAC, k.WAN.ResetDay, loc)
+		owner := PlanOwner(c, k.WAN)
+		used, next := m.Usage.Used(k.WAN.MAC, owner.ResetDay, loc)
+		for _, o := range c.WANs {
+			if o.MAC != k.WAN.MAC && (o.MAC == owner.MAC || o.SharesWith == owner.MAC) {
+				more, _ := m.Usage.Used(o.MAC, owner.ResetDay, loc)
+				used += more
+			}
+		}
+		k.WAN.DataGB, k.WAN.AtLimit = owner.DataGB, owner.AtLimit
 		plan := uint64(k.WAN.DataGB) * 1_000_000_000
 		s := Status{MAC: k.WAN.MAC, Name: cmp.Or(k.label(), k.WAN.MAC), Interface: k.Interface.Name, Connected: k.ready, Internet: k.ready && l.internet,
 			Why: l.why, Slow: l.slow && k.WAN.MinDown > 0, Down: l.down, Up: l.up, Pinned: k.WAN.MAC == m.pinned,
@@ -423,6 +441,9 @@ func (m *Manager) decide(c config.Config, list []card, ifs []netstate.Interface)
 		stop := k.WAN.AtLimit == config.AtLimitStop
 		if k.Interface.Name == "" {
 			continue
+		}
+		if s.Internet {
+			rt.Usable = append(rt.Usable, k.Interface.Name)
 		}
 		if s.Over && stop {
 			rt.Stopped = append(rt.Stopped, k.Interface.Name)

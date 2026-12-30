@@ -1,3 +1,4 @@
+import { Switch } from "@/components/ui/switch";
 import { useId, useState } from "react";
 import { Input, Label } from "@/components/ui/input";
 import {
@@ -118,5 +119,29 @@ export function SpeedField({
       }}
       onBlur={() => !bad && setText(null)}
     />
+  );
+}
+
+export function SwitchField({
+  label,
+  hint,
+  checked,
+  onChange,
+}: {
+  label: string;
+  hint?: string;
+  checked: boolean;
+  onChange: (on: boolean) => void;
+}) {
+  return (
+    <label className="flex items-start gap-3 text-[13px]">
+      <Switch checked={checked} onCheckedChange={onChange} aria-label={label} />
+      <span>
+        <span className="font-medium">{label}</span>
+        {hint ? (
+          <span className="block text-xs text-muted-foreground">{hint}</span>
+        ) : null}
+      </span>
+    </label>
   );
 }

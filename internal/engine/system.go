@@ -142,6 +142,12 @@ func (e *Engine) execute(c config.Config) error {
 	if err := e.prune(want); err != nil {
 		return err
 	}
+	if err := e.mirror.Set(discover(r)); err != nil {
+		return fmt.Errorf("sharing device announcements: %w", err)
+	}
+	if err := e.secure.Set(encrypted(r)); err != nil {
+		return fmt.Errorf("encrypted DNS: %w", err)
+	}
 	if !render.NeedsDnsmasq(r) {
 		e.dns.stop()
 		return nil
@@ -249,8 +255,27 @@ func (e *Engine) prune(want owned) error {
 	return e.saveOwned()
 }
 
+// discover lists the interfaces that share device announcements.
+func discover(r render.Resolved) (l []string) {
+	for _, n := range r.Nets {
+		if n.Discover {
+			l = append(l, n.Link)
+		}
+	}
+	return l
+}
+
+func encrypted(r render.Resolved) []string {
+	if d := r.Config.DNS; d.Encrypt && d.Mode == config.ServiceBuiltin && render.NeedsDnsmasq(r) {
+		return d.Upstreams
+	}
+	return nil
+}
+
 func (e *Engine) teardown(ctx context.Context) error {
 	e.dns.stop()
+	_ = e.mirror.Set(nil)
+	_ = e.secure.Set(nil)
 	e.rules, e.loaded = "", ""
 	_ = os.Remove(e.path("early.nft"))
 	if !netstate.CanManage() {

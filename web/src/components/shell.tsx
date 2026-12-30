@@ -7,6 +7,7 @@ import {
   ChartColumn,
   Gauge,
   Globe,
+  BookText,
   KeyRound,
   LayoutGrid,
   LogOut,
@@ -60,6 +61,7 @@ const NAV = [
     label: "Networks & DHCP",
     icon: Network,
   },
+  { group: "Configure", to: "/dns", label: "DNS & blocking", icon: BookText },
   { group: "Configure", to: "/vpn", label: "Remote access", icon: KeyRound },
   { group: "Configure", to: "/firewall", label: "Firewall", icon: Shield },
   {

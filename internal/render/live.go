@@ -88,10 +88,10 @@ func liveSets(r Resolved) []liveSet {
 	for _, l := range []*[]string{&macs, &ips, &links, &stopped, &own, &classes} {
 		sort.Strings(*l)
 	}
-	return []liveSet{
+	return append(paths(r), []liveSet{
 		{"paused_mac", "ether_addr", macs}, {"paused_ip", "ipv4_addr", ips}, {"paused_net", "ifname", links},
 		{"stopped_wan", "ifname", stopped}, {"wan_ip", "ipv4_addr", own}, {"known_mac", "ether_addr", known(r)}, {"device_class", "ipv4_addr : classid", classes},
-	}
+	}...)
 }
 
 func known(r Resolved) []string {
@@ -124,7 +124,108 @@ func Sets(r Resolved) string {
 	return b.String()
 }
 
-// marks remembers the internet card a connection from outside used. Only needed with several.
+// slots is how finely devices are spread over several connections.
+const slots = 32
+
+// usable reports whether new connections may be sent through the internet card at position i.
+func (r Resolved) usable(i int) bool {
+	return slices.Contains(r.Live.Usable, r.Links[i].Interface) && !slices.Contains(r.Live.Stopped, r.Links[i].Interface)
+}
+
+// link returns the position of an internet card, or -1 while it is unplugged.
+func (r Resolved) link(mac string) int {
+	return slices.IndexFunc(r.Links, func(l Link) bool { return l.MAC == mac })
+}
+
+// paths fills the maps from devices and networks to the mark of the connection they should use.
+func paths(r Resolved) []liveSet {
+	var macs, ips, nets, spread []string
+	for _, p := range r.Config.Paths {
+		i := r.link(p.WAN)
+		if i < 0 || !p.Only && !r.usable(i) {
+			continue // the connection in use takes over; "only" is enforced in the forward chain
+		}
+		kind, id := config.Target(p.Target)
+		mark := fmt.Sprintf(" : 0x%08x", Mark(i))
+		if kind == "network" {
+			for _, n := range r.Nets {
+				if n.ID == id {
+					nets = append(nets, fmt.Sprintf("%q", n.Link)+mark)
+				}
+			}
+		} else if ip, ok := strings.CutPrefix(id, "ip:"); ok {
+			ips = append(ips, ip+mark)
+		} else {
+			macs = append(macs, id+mark)
+		}
+	}
+	if r.Config.Balance {
+		spread = shares(r)
+	}
+	for _, l := range [][]string{macs, ips, nets} {
+		sort.Strings(l)
+	}
+	return []liveSet{{"path_mac", "ether_addr : mark", macs}, {"path_ip", "ipv4_addr : mark", ips}, {"path_net", "ifname : mark", nets}, {"path_spread", "mark : mark", spread}}
+}
+
+// shares divides the slots by the download limits of the connections, or equally if one has none.
+func shares(r Resolved) (out []string) {
+	var links, weights []int
+	total := 0
+	for i := range r.Links {
+		if r.usable(i) {
+			links, weights = append(links, i), append(weights, r.Links[i].Down)
+		}
+	}
+	if len(links) < 2 {
+		return nil
+	}
+	if slices.Contains(weights, 0) {
+		for i := range weights {
+			weights[i] = 1
+		}
+	}
+	for _, w := range weights {
+		total += w
+	}
+	sum, k := 0, 0
+	for s := range slots {
+		for k < len(links)-1 && s*total >= (sum+weights[k])*slots {
+			sum += weights[k]
+			k++
+		}
+		out = append(out, fmt.Sprintf("%d : 0x%08x", s, Mark(links[k])))
+	}
+	return out
+}
+
+// strict keeps traffic of "only" targets off every other connection, also in the moment when
+// theirs fails.
+func strict(p func(string, ...any), r Resolved) {
+	for _, x := range r.Config.Paths {
+		if !x.Only {
+			continue
+		}
+		but := ""
+		if i := r.link(x.WAN); i >= 0 {
+			but = fmt.Sprintf("oifname != %q ", r.Links[i].Interface)
+		}
+		kind, id := config.Target(x.Target)
+		if kind == "network" {
+			for _, n := range r.Nets {
+				if n.ID == id {
+					p("\t\tiifname %q oifname @wan %scounter drop", n.Link, but)
+				}
+			}
+		} else if ip, ok := strings.CutPrefix(id, "ip:"); ok {
+			p("\t\toifname @wan %sip saddr %s counter drop", but, ip)
+		} else {
+			p("\t\toifname @wan %sether saddr %s counter drop", but, id)
+		}
+	}
+}
+
+// marks remembers the internet card a connection uses. Only needed with several.
 func marks(b *strings.Builder, r Resolved) {
 	if len(r.Links) < 2 {
 		return
@@ -134,8 +235,20 @@ func marks(b *strings.Builder, r Resolved) {
 	for i, l := range r.Links {
 		p("\t\tiifname %q ct state new ct mark set ct mark and 0x%08x or 0x%08x", l.Interface, ^uint32(MarkMask), Mark(i))
 	}
+	if r.Config.Balance || len(r.Config.Paths) > 0 {
+		p("\t\tiifname @lan ct state new ip daddr != { %s } fib daddr type != local jump choose", private)
+	}
 	restore := "ct mark and 0x%08x != 0 meta mark set ct mark and 0x%08x"
 	p("\t\tiifname != @wan "+restore+"\n\t}", uint32(MarkMask), uint32(MarkMask))
 	p("\tchain mark_out {\n\t\ttype route hook output priority mangle + 5; policy accept;")
 	p("\t\t"+restore+"\n\t}", uint32(MarkMask), uint32(MarkMask))
+	// The last match wins: a device's own choice beats that of its network.
+	p("\tchain choose {")
+	if r.Config.Balance { // one device keeps one connection for each site, so logins stay valid
+		p("\t\tct mark set jhash ip saddr . ip daddr mod %d map @path_spread", slots)
+	}
+	if len(r.Config.Paths) > 0 {
+		p("\t\tct mark set iifname map @path_net\n\t\tct mark set ether saddr map @path_mac\n\t\tct mark set ip saddr map @path_ip")
+	}
+	p("\t}")
 }

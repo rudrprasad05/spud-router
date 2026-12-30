@@ -60,6 +60,8 @@ type Config struct {
 	VPN       VPN        `json:"vpn"`
 	Blocked   []string   `json:"blocked"` // device ids: a MAC, or "ip:<address>"
 	WANs      []WAN      `json:"wans"`    // internet connections, most wanted first
+	Paths     []Path     `json:"paths"`
+	Balance   bool       `json:"balance"` // spread devices without a path over all connections that work
 	Limits    []Limit    `json:"limits"`
 	Schedules []Schedule `json:"schedules"`
 	Timezone  string     `json:"timezone"` // for schedules and data plans; empty is UTC
@@ -78,6 +80,15 @@ type WAN struct {
 	DataGB   int    `json:"dataGb"`   // data plan per month, 0 is unlimited
 	ResetDay int    `json:"resetDay"` // 1 to 28
 	AtLimit  string `json:"atLimit"`
+	// SharesWith is the card whose data plan also covers this connection.
+	SharesWith string `json:"sharesWith"`
+}
+
+// Path sends the internet traffic of a target through one connection.
+type Path struct {
+	Target string `json:"target"`
+	WAN    string `json:"wan"`
+	Only   bool   `json:"only"` // no internet at all while that connection is down
 }
 
 // Limit caps the internet speed of a target: "device:<id>" or "network:<id>".
@@ -103,6 +114,11 @@ type DNS struct {
 	Records []Record `json:"records"`
 	// Zones send questions about one domain to another server.
 	Zones []Zone `json:"zones"`
+	// Encrypt sends questions to the upstream servers over TLS, and never in plain text.
+	Encrypt bool `json:"encrypt"`
+	// Force answers questions here that devices send to other servers.
+	Force  bool   `json:"force"`
+	Filter Filter `json:"filter"`
 }
 
 type Record struct {
@@ -124,6 +140,8 @@ type Network struct {
 	Address string `json:"address"`
 	Access  string `json:"access"`
 	DHCP    DHCP   `json:"dhcp"`
+	// Discover shares announcements of printers, speakers and screens with other such networks.
+	Discover bool `json:"discover"`
 }
 
 type DHCP struct {
@@ -269,6 +287,7 @@ func Normalize(c Config) Config {
 	for i := range c.DNS.Records {
 		c.DNS.Records[i].Name = strings.ToLower(strings.TrimSpace(c.DNS.Records[i].Name))
 	}
+	c.DNS.Filter = c.DNS.Filter.normalize()
 	c.DNS.Zones = append([]Zone{}, c.DNS.Zones...)
 	for i := range c.DNS.Zones {
 		c.DNS.Zones[i].Domain = strings.ToLower(strings.TrimSpace(c.DNS.Zones[i].Domain))
@@ -278,6 +297,7 @@ func Normalize(c Config) Config {
 	for i := range c.Blocked {
 		c.Blocked[i] = strings.ToLower(c.Blocked[i])
 	}
+	c.Paths = append([]Path{}, c.Paths...)
 	c.WANs = append([]WAN{}, c.WANs...)
 	for i := range c.WANs {
 		w := &c.WANs[i]
@@ -572,6 +592,7 @@ func (c Config) Validate() error {
 	}
 	names = map[string]bool{}
 	c.validateVPN(bad)
+	c.DNS.Filter.validate(bad)
 	for _, r := range c.Rules {
 		if names[r.Name] {
 			bad("two rules are called %q", r.Name)
@@ -662,6 +683,23 @@ func (c Config) Validate() error {
 		if w.AtLimit != AtLimitSwitch && w.AtLimit != AtLimitStop {
 			bad("%s: unknown action %q for a used-up data plan", label, w.AtLimit)
 		}
+		if w.SharesWith != "" {
+			i := slices.IndexFunc(c.WANs, func(o WAN) bool { return o.MAC == w.SharesWith })
+			if i < 0 || w.SharesWith == w.MAC || c.WANs[i].SharesWith != "" {
+				bad("%s: it can only share the data plan of a connection that has its own", label)
+			}
+		}
+	}
+	seen = map[string]bool{}
+	for _, p := range c.Paths {
+		target("connection choice", p.Target)
+		if c.Interfaces[p.WAN] != RoleWAN {
+			bad("the connection chosen for %s is not an internet connection", p.Target)
+		}
+		if seen[p.Target] {
+			bad("%s has two connections chosen", p.Target)
+		}
+		seen[p.Target] = true
 	}
 	seen = map[string]bool{}
 	for _, l := range c.Limits {

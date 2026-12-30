@@ -11,6 +11,7 @@ export type Network = {
   vlan: number;
   address: string;
   access: Access;
+  discover: boolean;
   dhcp: {
     mode: Service;
     start: string;
@@ -115,6 +116,9 @@ export type Config = {
     upstreams: string[];
     records: { name: string; ip: string }[];
     zones: { domain: string; server: string }[];
+    encrypt: boolean;
+    force: boolean;
+    filter: { lists: string[]; block: string[]; allow: string[] };
   };
   interfaces: Record<string, Role>;
   networks: Network[];
@@ -128,6 +132,8 @@ export type Config = {
   askNew: boolean;
   blocked: string[];
   wans: Wan[];
+  paths: Path[];
+  balance: boolean;
   limits: Limit[];
   schedules: Schedule[];
   timezone: string;
@@ -143,6 +149,12 @@ export type Wan = {
   dataGb: number;
   resetDay: number;
   atLimit: "switch" | "stop";
+  sharesWith: string;
+};
+export type Path = { target: string; wan: string; only: boolean };
+export type FilterStatus = {
+  names: number;
+  lists: { url: string; names: number; at: number; error: string }[];
 };
 export type Limit = { target: string; down: number; up: number };
 export type Schedule = {
@@ -360,6 +372,7 @@ export const useUsage = (days: number) =>
     queryFn: () => api<Usage>("GET", `usage?days=${days}`),
     refetchInterval: 15_000,
   });
+export const useFilter = () => useQuery(get<FilterStatus>("filter", 5000));
 export const useVpn = () => useQuery(get<VpnStatus>("vpn", 5000));
 export const usePauses = () => useQuery(get<Pauses>("pauses", 6000));
 export const useExposure = () => useQuery(get<Exposure>("exposure", 15_000));
@@ -397,6 +410,7 @@ export function wanOrder(c: Config): Wan[] {
       dataGb: 0,
       resetDay: 1,
       atLimit: "switch",
+      sharesWith: "",
     })),
   ];
 }
@@ -411,6 +425,7 @@ export function removeNetwork(c: Config, id: string) {
   c.networks = c.networks.filter((n) => n.id !== id);
   c.rules = c.rules.filter((r) => r.from !== id && r.to !== id);
   c.limits = c.limits.filter((l) => l.target !== gone);
+  c.paths = c.paths.filter((p) => p.target !== gone);
   for (const s of c.schedules) s.targets = s.targets.filter((t) => t !== gone);
   c.schedules = c.schedules.filter((s) => s.targets.length > 0);
 }

@@ -22,6 +22,8 @@ keys or the password, or record traffic.
 | `POST /api/pause` | `{"target":"device:<id>","minutes":60}`, or `"resume":true`. A network is `network:<id>`. Zero minutes is until resumed |
 | `POST /api/devices/accept` | `{"ids":["…"],"known":true}` |
 | `POST /api/tools/wake` | `{"id":"<device>"}` |
+| `GET /api/vpn` | Remote devices: last contact and traffic |
+| `GET /api/filter` | Block lists: size, last download, errors |
 | `GET /api/exposure` | What the internet can reach |
 | `GET /api/config` | The configuration |
 | `POST /api/plan` | Checks a complete configuration, changes nothing |

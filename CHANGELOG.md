@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.4.0
+
+Nothing changes on a running router until you switch something on.
+
+- Remote access with WireGuard. Add a phone by scanning a QR code. Rules, limits, pauses and schedules work for it like for any network.
+- Block lists for advertising, tracking and malware, with your own exceptions. The last lists stay in force when a download fails.
+- Encrypted DNS to the internet (DNS over TLS), and answers for devices that try to use other DNS servers.
+- Printers, speakers and screens can be found from other networks (mDNS).
+- Give a device or network its own internet connection, with or without another one as a reserve.
+- Use all internet connections at the same time.
+- Two connections can share one data plan.
+- Removing a network also removes the rules, limits and schedules that name it.
+
 ## v0.3.0
 
 Nothing changes on a running router until you switch something on.

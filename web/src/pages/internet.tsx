@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ArrowDown, ArrowUp, Globe } from "lucide-react";
+import { ArrowDown, ArrowUp, Globe, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { useQueryClient } from "@tanstack/react-query";
 import {
@@ -12,10 +12,16 @@ import {
 import { SpecList } from "@/components/kana/spec";
 import { StatusBadge, ToneBadge } from "@/components/kana/status";
 import { RelTime } from "@/components/kana/time";
-import { SelectField, SpeedField, TextField } from "@/components/field";
+import {
+  SelectField,
+  SpeedField,
+  SwitchField,
+  TextField,
+} from "@/components/field";
 import { Button } from "@/components/ui/button";
 import { api, useWan, wanOrder, type Wan, type WanStatus } from "@/lib/api";
 import { useDraft } from "@/lib/draft";
+import { useTargets } from "@/pages/limits";
 import { formatGB, formatSpeed } from "@/lib/format";
 
 const health = (s?: WanStatus) =>
@@ -108,6 +114,11 @@ function Connection({
     edit((c) => {
       c.wans = wanOrder(c).map((x) => (x.mac === w.mac ? { ...x, ...p } : x));
     });
+  // A plan can only be shared with a connection that has its own, and not while others use this one's.
+  const all = config ? wanOrder(config) : [];
+  const others = all.some((o) => o.sharesWith === w.mac)
+    ? []
+    : all.filter((o) => o.mac !== w.mac && !o.sharesWith);
   const move = (by: number) =>
     edit((c) => {
       const l = wanOrder(c);
@@ -230,17 +241,33 @@ function Connection({
           kbit={w.up}
           onChange={(up) => set({ up })}
         />
-        <TextField
-          label="Data plan per month (GB)"
-          mono
-          inputMode="numeric"
-          placeholder="Unlimited"
-          value={w.dataGb ? String(w.dataGb) : ""}
-          onChange={(v) =>
-            /^\d{0,6}$/.test(v) && set({ dataGb: Number(v || 0) })
-          }
-        />
-        {w.dataGb ? (
+        {others.length ? (
+          <SelectField
+            label="Data plan"
+            value={w.sharesWith || "own"}
+            onChange={(v) => set({ sharesWith: v === "own" ? "" : v })}
+            options={[
+              { value: "own", label: "Its own" },
+              ...others.map((o) => ({
+                value: o.mac,
+                label: `Shared with ${o.name || o.mac}`,
+              })),
+            ]}
+          />
+        ) : null}
+        {w.sharesWith ? null : (
+          <TextField
+            label="Data plan per month (GB)"
+            mono
+            inputMode="numeric"
+            placeholder="Unlimited"
+            value={w.dataGb ? String(w.dataGb) : ""}
+            onChange={(v) =>
+              /^\d{0,6}$/.test(v) && set({ dataGb: Number(v || 0) })
+            }
+          />
+        )}
+        {w.dataGb && !w.sharesWith ? (
           <>
             <TextField
               label="Starts again on day"
@@ -272,8 +299,105 @@ function Connection({
             />
           </>
         ) : null}
-        {w.dataGb && s ? <Correct s={s} /> : null}
+        {w.dataGb && !w.sharesWith && s ? <Correct s={s} /> : null}
       </div>
+    </Panel>
+  );
+}
+
+function Paths() {
+  const { config, edit } = useDraft();
+  const { name, options } = useTargets(config);
+  const [p, setP] = useState({ target: "", wan: "", only: false });
+  if (!config) return null;
+  const lines = wanOrder(config).map((w, i) => ({
+    value: w.mac,
+    label: w.name || `Connection ${i + 1}`,
+  }));
+  const line = (mac: string) =>
+    lines.find((l) => l.value === mac)?.label ?? mac;
+  return (
+    <Panel
+      title="Who uses which connection"
+      description="Give a device or network its own connection. Everyone else follows the order above."
+      bodyClassName="flex flex-col gap-4"
+    >
+      <SwitchField
+        label="Use all connections at the same time"
+        hint="Spreads devices over every connection that works, by download limit if all have one. A single download does not get faster."
+        checked={config.balance}
+        onChange={(on) => edit((c) => void (c.balance = on))}
+      />
+      <ul>
+        {config.paths.map((x) => (
+          <li
+            key={x.target}
+            className="flex items-center gap-3 border-b py-2 text-[13px] last:border-0"
+          >
+            <span className="min-w-0 flex-1">
+              <span className="font-medium">{name(x.target)}</span>
+              <span className="block text-xs text-muted-foreground">
+                {line(x.wan)}
+                {x.only
+                  ? ", and no internet without it"
+                  : ", another one when it fails"}
+              </span>
+            </span>
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label={`Remove choice for ${name(x.target)}`}
+              onClick={() =>
+                edit(
+                  (c) =>
+                    void (c.paths = c.paths.filter(
+                      (y) => y.target !== x.target,
+                    )),
+                )
+              }
+            >
+              <Trash2 />
+            </Button>
+          </li>
+        ))}
+      </ul>
+      <form
+        className="grid items-start gap-4 sm:grid-cols-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          edit((c) => void c.paths.push(p));
+          setP({ target: "", wan: "", only: false });
+        }}
+      >
+        <SelectField
+          label="Device or network"
+          value={p.target}
+          onChange={(target) => setP({ ...p, target })}
+          options={options.filter(
+            (o) => !config.paths.some((x) => x.target === o.value),
+          )}
+        />
+        <SelectField
+          label="Connection"
+          value={p.wan}
+          onChange={(wan) => setP({ ...p, wan })}
+          options={lines}
+        />
+        <SwitchField
+          label="Only this one"
+          hint="No internet while it is down, instead of using another connection."
+          checked={p.only}
+          onChange={(only) => setP({ ...p, only })}
+        />
+        <Button
+          type="submit"
+          variant="outline"
+          className="justify-self-start"
+          disabled={!p.target || !p.wan}
+        >
+          Add
+        </Button>
+      </form>
     </Panel>
   );
 }
@@ -324,6 +448,7 @@ export function InternetPage() {
           total={list.length}
         />
       ))}
+      {list.length > 1 || config.paths.length ? <Paths /> : null}
       {list.length > 1 ? (
         <Panel title="Switching back">
           <div className="grid items-start gap-4 sm:grid-cols-2">

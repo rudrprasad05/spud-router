@@ -260,6 +260,7 @@ export function VpnPage() {
         vlan: 0,
         address: `10.${i}.0.1/24`,
         access: "full",
+        discover: false,
         dhcp: { mode: "off", start: "", end: "", leaseMinutes: 0, dns: [] },
       });
       c.vpn.port ||= 51820;

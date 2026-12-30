@@ -31,6 +31,7 @@ and DNS pause for those seconds.
 | `internal/wan` | Health and speed of internet connections, and which one to use |
 | `internal/usage` | Data totals per day |
 | `internal/devices`, `internal/monitor` | Discovery, traffic, latency |
+| `internal/names`, `internal/mdns` | Encrypted DNS and block lists for dnsmasq; device announcements between networks |
 | `internal/exposure`, `internal/tools` | What the internet reaches; ping, trace, wake, record |
 | `internal/notify`, `internal/ddns` | Messages and public names. Their secrets stay out of backups |
 | `internal/api`, `internal/auth`, `internal/webui` | Panel server |
@@ -74,6 +75,26 @@ Dynamic DNS, only if you add a name, asks `1.1.1.1` or `api.ipify.org` for the p
 The checks contact 1.1.1.1 and 9.9.9.9 (ping), 1.1.1.1 and 8.8.8.8 (names), `gstatic.com` and `cloudflare.com` (web), and
 `speed.cloudflare.com` (speed). `SPUDROUTER_PING`, `SPUDROUTER_CHECK`, `SPUDROUTER_SPEED_DOWN` and
 `SPUDROUTER_SPEED_UP` in `/opt/spudrouter/.env` change that. `off` turns pings or web checks off.
+
+### A connection of its own
+
+The first packet of a connection from home gets a mark in the connection table: the one of the
+device, else of its network, else, with balancing, one chosen from the addresses of both ends.
+The mark selects the routing table of that internet card. Traffic between home networks is never
+marked. A dead connection leaves the maps, so new traffic takes the one in use. "Only this one" is
+a separate firewall rule by card, so it also holds in the seconds before a failure is noticed.
+
+## Remote access
+
+The VPN is an ordinary network whose card is the WireGuard interface `spudvpn`. The panel makes a
+device's private key, shows it once and forgets it. The router's own key is in `/data/vpn.json` and
+in no backup. Source addresses of the VPN are only accepted from its interface.
+
+## DNS
+
+dnsmasq answers. Two things it cannot do are done beside it: a forwarder on `127.8.4.80:5300`
+that only speaks TLS and never falls back to plain text, and block lists. A list becomes one file of
+names, which dnsmasq checks and loads. 240,000 names take about 25 MB and a third of a second.
 
 ## Speed limits
 

@@ -1,5 +1,4 @@
 import { useRef, useState } from "react";
-import { Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { LoadingRows, Page, PageHeader, Panel } from "@/components/kana/page";
 import { RelTime } from "@/components/kana/time";
@@ -45,167 +44,6 @@ function Mode() {
       >
         {managed ? "Return to observing" : "Take over routing"}
       </Button>
-    </div>
-  );
-}
-
-function Dns() {
-  const { config, edit } = useDraft();
-  const [upstreams, setUpstreams] = useState<string | null>(null);
-  if (!config) return <LoadingRows rows={2} />;
-  return (
-    <div className="grid items-start gap-4 sm:grid-cols-2">
-      <SelectField
-        label="DNS is answered by"
-        value={config.dns.mode}
-        onChange={(v) =>
-          edit((c) => void (c.dns.mode = v as Config["dns"]["mode"]))
-        }
-        options={[
-          { value: "builtin", label: "Built-in" },
-          { value: "external", label: "Another server" },
-        ]}
-        hint={
-          config.dns.mode === "external"
-            ? "Technitium, Pi-hole or AdGuard on this router or network."
-            : "Also answers for the names of your own devices."
-        }
-      />
-      <TextField
-        label="Local domain"
-        mono
-        value={config.domain}
-        onChange={(v) => edit((c) => void (c.domain = v))}
-      />
-      {config.dns.mode === "builtin" ? (
-        <TextField
-          label="Upstream DNS servers"
-          mono
-          value={upstreams ?? config.dns.upstreams.join(", ")}
-          onChange={(v) => {
-            setUpstreams(v);
-            edit(
-              (c) => void (c.dns.upstreams = v.split(/[\s,]+/).filter(Boolean)),
-            );
-          }}
-          onBlur={() => setUpstreams(null)}
-          hint="Separate several with commas."
-        />
-      ) : null}
-    </div>
-  );
-}
-
-function Names() {
-  const { config, edit } = useDraft();
-  const [r, setR] = useState({ name: "", ip: "" });
-  const [z, setZ] = useState({ domain: "", server: "" });
-  if (!config) return <LoadingRows rows={2} />;
-  if (config.dns.mode !== "builtin")
-    return (
-      <p className="text-[13px] text-muted-foreground">
-        Another server answers DNS, so its own settings decide about names.
-      </p>
-    );
-  const row = (key: string, a: string, b: string, remove: () => void) => (
-    <li
-      key={key}
-      className="flex items-center gap-3 border-b py-2 text-[13px] last:border-0"
-    >
-      <span className="figures min-w-0 flex-1 break-all">
-        {a} <span className="text-muted-foreground">{b}</span>
-      </span>
-      <Button
-        variant="ghost"
-        size="icon"
-        aria-label={`Remove ${a}`}
-        onClick={remove}
-      >
-        <Trash2 />
-      </Button>
-    </li>
-  );
-  return (
-    <div className="flex flex-col gap-5">
-      <div>
-        <ul>
-          {config.dns.records.map((x, i) =>
-            row(x.name + x.ip, x.name, `is ${x.ip}`, () =>
-              edit((c) => void c.dns.records.splice(i, 1)),
-            ),
-          )}
-        </ul>
-        <form
-          className="mt-3 grid items-end gap-3 sm:grid-cols-3"
-          onSubmit={(e) => {
-            e.preventDefault();
-            edit((c) => void c.dns.records.push(r));
-            setR({ name: "", ip: "" });
-          }}
-        >
-          <TextField
-            label="Name"
-            mono
-            value={r.name}
-            onChange={(name) => setR({ ...r, name })}
-            placeholder={`*.apps.${config.domain}`}
-          />
-          <TextField
-            label="Address"
-            mono
-            value={r.ip}
-            onChange={(ip) => setR({ ...r, ip })}
-            placeholder="192.168.1.20"
-          />
-          <Button
-            type="submit"
-            variant="outline"
-            className="justify-self-start"
-            disabled={!r.name || !r.ip}
-          >
-            Add name
-          </Button>
-        </form>
-      </div>
-      <div>
-        <ul>
-          {config.dns.zones.map((x, i) =>
-            row(x.domain, x.domain, `is answered by ${x.server}`, () =>
-              edit((c) => void c.dns.zones.splice(i, 1)),
-            ),
-          )}
-        </ul>
-        <form
-          className="mt-3 grid items-end gap-3 sm:grid-cols-3"
-          onSubmit={(e) => {
-            e.preventDefault();
-            edit((c) => void c.dns.zones.push(z));
-            setZ({ domain: "", server: "" });
-          }}
-        >
-          <TextField
-            label="Domain with its own server"
-            mono
-            value={z.domain}
-            onChange={(domain) => setZ({ ...z, domain })}
-            placeholder="corp.example"
-          />
-          <TextField
-            label="DNS server"
-            mono
-            value={z.server}
-            onChange={(server) => setZ({ ...z, server })}
-          />
-          <Button
-            type="submit"
-            variant="outline"
-            className="justify-self-start"
-            disabled={!z.domain || !z.server}
-          >
-            Add domain
-          </Button>
-        </form>
-      </div>
     </div>
   );
 }
@@ -517,15 +355,6 @@ export function SettingsPage() {
       <PageHeader title="Settings" />
       <Panel title="Operating mode">
         <Mode />
-      </Panel>
-      <Panel title="DNS">
-        <Dns />
-      </Panel>
-      <Panel
-        title="Names on your network"
-        description="Your own DNS names. A name that starts with *. covers everything below it."
-      >
-        <Names />
       </Panel>
       <Panel
         title="Time zone"

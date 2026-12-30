@@ -72,7 +72,15 @@ func (s *Server) internet(mux *http.ServeMux) {
 		c := s.Engine.Active()
 		for _, l := range c.Links() {
 			if l.MAC == strings.ToLower(b.MAC) {
-				if err := s.Usage.Correct(l.MAC, l.ResetDay, uint64(b.GB*1e9), c.Location()); err != nil {
+				// The number of the provider covers every connection on this plan.
+				owner, used := wan.PlanOwner(c, l), int64(b.GB*1e9)
+				for _, o := range c.WANs {
+					if o.SharesWith == owner.MAC {
+						n, _ := s.Usage.Used(o.MAC, owner.ResetDay, c.Location())
+						used -= int64(n)
+					}
+				}
+				if err := s.Usage.Correct(owner.MAC, owner.ResetDay, uint64(max(used, 0)), c.Location()); err != nil {
 					fail(w, 500, err.Error())
 					return
 				}

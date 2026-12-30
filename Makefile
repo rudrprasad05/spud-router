@@ -41,6 +41,7 @@ check:
 	bash -n scripts/test-guard.sh
 	bash -n scripts/test-features.sh
 	bash -n scripts/test-vpn.sh
+	bash -n scripts/test-dns.sh
 	bash -n scripts/demo.sh
 	bash -n scripts/test-image.sh
 	bash -n scripts/test-update.sh

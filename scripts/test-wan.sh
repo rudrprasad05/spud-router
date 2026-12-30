@@ -2,8 +2,8 @@
 # Sourced by test-netns.sh: two providers, switching, limits, data plans and schedules.
 P="ping -c1 -W1"
 who() { in_ "${1:-home}" curl -sm3 http://198.51.100.7/who; }
-runs() { # name, wanted provider, seconds
-  local w="" _; for _ in $(seq $(($3 * 2))); do w=$(who || true); [ "$w" = "$2" ] && { ok "$1"; return; }; sleep .5; done; die "$1 (runs through '$w')"
+runs() { # name, wanted provider, seconds, network
+  local w="" _; for _ in $(seq $(($3 * 2))); do w=$(who "${4:-home}" || true); [ "$w" = "$2" ] && { ok "$1"; return; }; sleep .5; done; die "$1 (runs through '$w')"
 }
 wan_() { api GET wan | python3 -c "import json,sys;l={x['interface']:x for x in json.load(sys.stdin)};print($1)"; }
 kbit() { # direction, namespace: speed of a two second transfer
@@ -113,6 +113,43 @@ api POST wan/select "{\"mac\":\"$wan1\"}" >/dev/null; runs "second connection" i
 about "the limit follows to the other connection" "$(kbit up)" 2000
 api POST wan/select '{"mac":""}' >/dev/null
 
+elif [ "$scenario" = paths ]; then
+D="device:$hmac"
+L "c['paths']=[dict(target='$D',wan='$wan1',only=False)]"
+runs "a device can have its own connection" isp2 10
+runs "the others keep the first one" isp 20 guest
+in_ home ping -c1 -W1 192.168.60.77 >/dev/null && ok "and it still reaches the other networks" || die "and it still reaches the other networks"
+in_ isp2 ip addr del 198.51.100.7/32 dev lo
+runs "without internet there it uses the other one" isp 25
+in_ isp2 ip addr add 198.51.100.7/32 dev lo
+runs "and returns" isp2 60
+L "c['paths']=[dict(target='network:guest',wan='$wan1',only=True)]"
+runs "a network too" isp2 5 guest; runs "not the others" isp 5
+ip link set wan1 down
+no_ "with a kill switch nothing leaves through another connection" who guest
+sleep 6; no_ "also after the switch" who guest
+runs "the others are not touched" isp 5
+ip link set wan1 up; ip addr replace 192.0.2.2/24 dev wan1; ip route replace default via 192.0.2.1 metric 50
+runs "and it works again with its connection" isp2 60 guest
+[ "$(ip netns exec guest curl -sm2 -o /dev/null -w '%{http_code}' http://192.168.60.1:8480/)" = 000 ] && ok "guests still cannot open the panel" || die "guests still cannot open the panel"
+
+elif [ "$scenario" = balance ]; then
+L "c['balance']=True"; sleep 4
+in_ isp ip addr add 198.51.100.64/26 dev lo; in_ isp2 ip addr add 198.51.100.64/26 dev lo
+spread() { for i in $(seq 70 109); do in_ home curl -sm3 "http://198.51.100.$i/who"; echo; done | sort | uniq -c | awk '{print $2 "=" $1}' | xargs; }
+n=$(spread); a=$(sed -n 's/.*isp=\([0-9]*\).*/\1/p' <<<"$n"); [ "${a:-0}" -ge 8 ] && [ "$a" -le 32 ] && ok "devices are spread over both ($n)" || die "devices are spread over both ($n)"
+[ "$n" = "$(spread)" ] && ok "a site always sees the same address" || die "a site always sees the same address"
+in_ isp2 ip addr del 198.51.100.7/32 dev lo; sleep 22
+n=$(spread); [ "$n" = "isp=40" ] && ok "a dead connection gets none ($n)" || die "a dead connection gets none ($n)"
+in_ isp2 ip addr add 198.51.100.7/32 dev lo
+
+two="$two; c['wans'][0].update(dataGb=10,resetDay=1); c['wans'][1]['sharesWith']='$wan'"
+L "pass"
+api POST wan/used "{\"mac\":\"$wan1\",\"gb\":4}" >/dev/null; sleep 4
+[ "$(wan_ "[round(l[x]['used']/1e9) for x in ('wan0','wan1')]+[l[x]['plan']//10**9 for x in ('wan0','wan1')]")" = "[4, 4, 10, 10]" ] && ok "two connections share one data plan" || die "two connections share one data plan"
+api POST wan/used "{\"mac\":\"$wan\",\"gb\":11}" >/dev/null; sleep 4
+[ "$(wan_ "[l[x]['over'] for x in ('wan0','wan1')]")" = "[True, True]" ] && ok "and are used up together" || die "and are used up together"
+two=${two%%; c\[\'wans\'\]\[0\]*}
 elif [ "$scenario" = strict ]; then
 seen
 L "c['limits']=[dict(target='network:guest',down=3000,up=1500),dict(target='device:$hmac',down=9000,up=0)]"

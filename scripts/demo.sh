@@ -4,6 +4,8 @@ in_ home ip addr add 192.168.50.42/24 dev eth0; in_ home ip route add default vi
 in_ guest ip addr add 192.168.60.77/24 dev eth0; in_ guest ip route add default via 192.168.60.1
 in_ home ip addr add 192.168.50.51/24 dev eth0
 change "$(cfg managed "c['networks'].append(dict(id='vpn',name='VPN',parent='vpn',vlan=0,address='10.8.0.1/24',access='full',dhcp=dict(mode='off',start='',end='',leaseMinutes=0,dns=[])))
+c['dns']['filter'].update(block=['ads.example.com'],allow=['news.example.com'])
+c['paths']=[dict(target='network:guest',wan='$wan',only=False)]
 c['vpn']=dict(port=51821,host='home.example.org',peers=[dict(name='Phone',key='$(wg genkey | wg pubkey)',ip='10.8.0.2',off=False)])
 c['forwards']=[dict(name='Game server',proto='both',port=27015,portEnd=27020,toIp='192.168.50.42',toPort=27015,source='',off=False),
  dict(name='Camera',proto='tcp',port=8443,portEnd=0,toIp='192.168.50.51',toPort=443,source='198.51.100.0/24',off=True)]

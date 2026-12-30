@@ -100,6 +100,10 @@ func (s *Server) features(mux *http.ServeMux) {
 		reply(w, 200, out)
 	})
 
+	mux.HandleFunc("GET /api/filter", func(w http.ResponseWriter, _ *http.Request) {
+		n, l := s.Filter.State(s.Engine.Active().DNS.Filter)
+		reply(w, 200, map[string]any{"names": n, "lists": l})
+	})
 	mux.HandleFunc("GET /api/vpn", func(w http.ResponseWriter, r *http.Request) {
 		key, err := s.Engine.VPNPublicKey()
 		if err != nil {

@@ -21,7 +21,7 @@ import { cn } from "@/lib/utils";
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const WEEK = [1, 2, 3, 4, 5, 6, 0];
 
-function useTargets(config?: Config) {
+export function useTargets(config?: Config) {
   const devices = useDevices().data;
   const name = (t: string) => {
     const id = t.slice(t.indexOf(":") + 1);

@@ -65,15 +65,16 @@ describe("remote access", () => {
         { from: "b", to: "internet" },
       ],
       limits: [{ target: "network:a" }],
+      paths: [{ target: "network:a" }],
       schedules: [
         { targets: ["network:a"] },
         { targets: ["network:a", "network:b"] },
       ],
     } as unknown as Config;
     removeNetwork(c, "a");
-    expect([c.networks, c.rules, c.limits].map((l) => l.length)).toEqual([
-      1, 1, 0,
-    ]);
+    expect(
+      [c.networks, c.rules, c.limits, c.paths].map((l) => l.length),
+    ).toEqual([1, 1, 0, 0]);
     expect(c.schedules).toEqual([{ targets: ["network:b"] }]);
   });
 });

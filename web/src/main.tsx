@@ -23,6 +23,7 @@ import { SettingsPage } from "@/pages/settings";
 import { InternetPage } from "@/pages/internet";
 import { LimitsPage } from "@/pages/limits";
 import { UsagePage } from "@/pages/usage";
+import { DnsPage } from "@/pages/dns";
 import { VpnPage } from "@/pages/vpn";
 import { ToolsPage } from "@/pages/tools";
 import { ConnectPage } from "@/pages/connect";
@@ -51,6 +52,7 @@ const router = createBrowserRouter([
       { path: "/internet", element: <InternetPage /> },
       { path: "/limits", element: <LimitsPage /> },
       { path: "/usage", element: <UsagePage /> },
+      { path: "/dns", element: <DnsPage /> },
       { path: "/vpn", element: <VpnPage /> },
       { path: "/tools", element: <ToolsPage /> },
       { path: "/connect", element: <ConnectPage /> },

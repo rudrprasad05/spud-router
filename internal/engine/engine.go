@@ -19,6 +19,8 @@ import (
 
 	"github.com/rudrprasad05/spud-router/internal/config"
 	"github.com/rudrprasad05/spud-router/internal/events"
+	"github.com/rudrprasad05/spud-router/internal/mdns"
+	"github.com/rudrprasad05/spud-router/internal/names"
 	"github.com/rudrprasad05/spud-router/internal/netstate"
 	"github.com/rudrprasad05/spud-router/internal/render"
 )
@@ -79,6 +81,10 @@ type Engine struct {
 	// Known lists the hardware addresses of accepted devices, and Waiting counts the others.
 	Known   func() []string
 	Waiting func() int
+	// Filter returns the file with blocked names and its version.
+	Filter func() (path, version string)
+	secure *names.Encryptor
+	mirror mdns.Reflector
 	// Confirm window; tests shorten it.
 	Window time.Duration
 }
@@ -90,7 +96,7 @@ func Open(dir string, log *events.Log) (*Engine, error) {
 		}
 	}
 	e := &Engine{dir: dir, log: log, current: config.Default(), Window: 60 * time.Second,
-		dns: &dnsmasq{dir: filepath.Join(dir, "dnsmasq")}}
+		secure: names.NewEncryptor(), dns: &dnsmasq{dir: filepath.Join(dir, "dnsmasq")}}
 	if b, err := os.ReadFile(e.path("config.json")); err == nil {
 		var c config.Config
 		bad := json.Unmarshal(b, &c)
@@ -348,6 +354,9 @@ func (e *Engine) resolve(c config.Config) (render.Resolved, []netstate.Interface
 		}
 		r.Nets = append(r.Nets, render.Net{Network: n, Parent: p, Link: render.LinkName(p, n.VLAN)})
 	}
+	if e.Filter != nil && c.DNS.Filter.On() {
+		r.Filter, r.FilterTag = e.Filter()
+	}
 	return r, ifs, missing, nil
 }
 
@@ -427,6 +436,19 @@ func (e *Engine) plan(ctx context.Context, c config.Config, found map[string][]s
 		if n := e.Waiting(); n > 0 {
 			warn("%d devices are not marked as known and lose the internet. Accept them on the Devices page first if they are yours.", n)
 		}
+	}
+	if c.DNS.Mode == config.ServiceBuiltin && c.DNS.Encrypt && (!old.DNS.Encrypt || !same(old.DNS.Upstreams, c.DNS.Upstreams)) {
+		if failed := names.Test(c.DNS.Upstreams); len(failed) == len(c.DNS.Upstreams) {
+			fail("None of the upstream DNS servers answers encrypted questions. 1.1.1.1, 8.8.8.8 and 9.9.9.9 do.")
+		} else if len(failed) > 0 {
+			warn("%s does not answer encrypted questions and will not be used.", strings.Join(failed, ", "))
+		}
+	}
+	if c.DNS.Force && c.DNS.Mode != config.ServiceBuiltin && !netstate.PortInUse(53) {
+		fail("Devices cannot be made to use this router's DNS: no DNS server runs on it.")
+	}
+	if len(r.Links) < 2 && c.Balance {
+		warn("Only one internet connection is plugged in, so there is nothing to spread devices over yet.")
 	}
 	p.NFT = render.NFT(r)
 	if render.NeedsDnsmasq(r) {
@@ -710,6 +732,52 @@ func (e *Engine) Reconcile(now bool) {
 	}
 }
 
+// RefreshNames makes the DNS server read the blocked names again.
+func (e *Engine) RefreshNames() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	c := e.active()
+	if c.Mode != config.ModeManaged || c.DNS.Mode != config.ServiceBuiltin || !e.dns.alive() {
+		return // a repair or an apply reads the new file anyway
+	}
+	r, _, _, err := e.resolve(c)
+	if err != nil {
+		return
+	}
+	user, group := dnsUser()
+	conf := render.Dnsmasq(r, e.dns.dir, user, group)
+	if err := e.dns.check(context.Background(), conf); err != nil {
+		e.log.Add("error", "service", "The block lists cannot be used: "+err.Error())
+		return
+	}
+	if err := e.dns.ensure(conf, served(r), render.ServesDHCP(r), true); err != nil {
+		e.setErr(err)
+	}
+}
+
+func describeDNS(a, b config.DNS, add func(string, ...any)) {
+	turn := func(was, is bool, on, off string) {
+		if is && !was {
+			add("%s", on)
+		} else if was && !is {
+			add("%s", off)
+		}
+	}
+	turn(a.Encrypt, b.Encrypt, "Encrypt DNS questions to the internet", "Send DNS questions to the internet unencrypted")
+	turn(a.Force, b.Force, "Answer all DNS questions here, also those to other servers", "Let devices use other DNS servers")
+	name := func(s string) (string, string) { return s, s }
+	list := func(what string) func(string, ...any) {
+		return func(f string, v ...any) { add("%s: %s", what, strings.ToLower(fmt.Sprintf(f, v...))) }
+	}
+	diff(a.Filter.Lists, b.Filter.Lists, name, list("Block lists"))
+	diff(a.Filter.Block, b.Filter.Block, name, list("Blocked names"))
+	diff(a.Filter.Allow, b.Filter.Allow, name, list("Allowed names"))
+	a.Encrypt, a.Force, a.Filter = b.Encrypt, b.Force, b.Filter
+	if !same(a, b) {
+		add("Change DNS settings")
+	}
+}
+
 // Describe lists the differences between two configurations in plain words.
 func Describe(a, b config.Config) []string {
 	out := []string{}
@@ -724,9 +792,7 @@ func Describe(a, b config.Config) []string {
 	if a.Domain != b.Domain {
 		add("Change the local domain to %s", b.Domain)
 	}
-	if !same(a.DNS, b.DNS) {
-		add("Change DNS settings")
-	}
+	describeDNS(a.DNS, b.DNS, add)
 	for mac, r := range b.Interfaces {
 		if a.Interfaces[mac] != r {
 			add("Give card %s the %s role", mac, map[string]string{"wan": "Internet", "lan": "LAN", "ignore": "unused"}[r])
@@ -781,6 +847,14 @@ func Describe(a, b config.Config) []string {
 	id := func(s string) (string, string) { return s, "block on " + strings.TrimPrefix(s, "ip:") }
 	diff(a.Blocked, b.Blocked, id, add)
 	diff(a.WANs, b.WANs, func(w config.WAN) (string, string) { return w.MAC, "settings of connection " + cmp.Or(w.Name, w.MAC) }, add)
+	diff(a.Paths, b.Paths, func(p config.Path) (string, string) { return p.Target, "connection choice for " + label(b, p.Target) }, add)
+	if a.Balance != b.Balance {
+		if b.Balance {
+			add("Spread devices over all internet connections")
+		} else {
+			add("Use one internet connection at a time")
+		}
+	}
 	order := func(c config.Config) (l []string) {
 		for _, w := range c.Links() {
 			l = append(l, w.MAC)
@@ -813,6 +887,19 @@ func same(a, b any) bool {
 	x, _ := json.Marshal(a)
 	y, _ := json.Marshal(b)
 	return string(x) == string(y)
+}
+
+// label names a target for people: a network by its name, a device by its address.
+func label(c config.Config, target string) string {
+	kind, id := config.Target(target)
+	if kind == "network" {
+		for _, n := range c.Networks {
+			if n.ID == id {
+				return n.Name
+			}
+		}
+	}
+	return strings.TrimPrefix(id, "ip:")
 }
 
 func diff[T any](a, b []T, key func(T) (string, string), add func(string, ...any)) {

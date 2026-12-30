@@ -9,7 +9,7 @@ if [ "${1:-}" != inner ]; then
   go build -o "$bin/spudrouter" ./cmd/spudrouter
   # The scenarios share nothing, so they run side by side.
   pids=(); rc=0
-  for s in ${ONLY:-safety routing guard damage features vpn wan lines limits strict rules}; do
+  for s in ${ONLY:-safety routing guard damage features vpn dns wan lines paths balance limits strict rules}; do
     mkdir "$bin/$s"; cp "$bin/spudrouter" "$bin/$s/"
     unshare -Urnm --map-auto --pid --fork --kill-child --mount-proc "$0" inner "$bin/$s" $s >"$bin/$s.out" 2>&1 & pids+=($!)
   done
@@ -62,7 +62,7 @@ export SPUDROUTER_VETH_AS_CARD=1 SPUDROUTER_PING=198.51.100.7 SPUDROUTER_CHECK=o
 start() { "$bin/spudrouter" >>"$bin/log" 2>&1 & pid=$!; for _ in $(seq 50); do curl -fs localhost:8480/healthz >/dev/null && return; sleep .1; done; die "daemon starts"; }
 signin() { api POST "$1" "$2" | jq -r '.key // empty' >"$bin/key"; [ -s "$bin/key" ] || die "$1"; }
 api() { curl -s -b "$bin/jar" -c "$bin/jar" -H "X-Spudrouter-Key: $(cat "$bin/key" 2>/dev/null)" -H 'X-Spudrouter: 1' -H 'Content-Type: application/json' -X "$1" "localhost:8480/api/$2" ${3:+-d "$3"}; }
-case $scenario in wan | lines | limits | strict | rules) # a real answer, not only a ping, and a second provider
+case $scenario in wan | lines | limits | strict | rules | paths | balance) # a real answer, not only a ping, and a second provider
   export SPUDROUTER_CHECK=http://198.51.100.7/204 SPUDROUTER_SPEED_DOWN='http://198.51.100.7/down?bytes=%d' SPUDROUTER_SPEED_UP=http://198.51.100.7/up
   ip netns add isp2; in_ isp2 ip link set lo up
   ip link add wan1 type veth peer name eth0 netns isp2; ip link set wan1 up
@@ -74,6 +74,10 @@ case $scenario in wan | lines | limits | strict | rules) # a real answer, not on
   wan1=$(ip -j link show wan1 | python3 -c 'import json,sys;print(json.load(sys.stdin)[0]["address"])')
   sleep .5 ;;
 esac
+if [ $scenario = dns ]; then
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout "$bin/dns.key" -out "$bin/dns.crt" -days 2 -subj /CN=dns.test -addext subjectAltName=IP:198.51.100.7 2>/dev/null
+  export SSL_CERT_FILE="$bin/dns.crt"
+fi
 start
 signin setup "{\"code\":\"$(cat "$bin/data/setup-code")\",\"password\":\"correct horse\"}"
 cat >"$bin/dhcp.py" <<'P'
@@ -116,9 +120,9 @@ change() { # apply and confirm; a refused change must never look like a passed t
   r=$(api POST confirm); grep -q '"pendingDeadline":null' <<<"$r" || die "confirm refused: $r"
 }
 
-case $scenario in wan | lines | limits | strict | rules) . scripts/test-wan.sh; exit ;; esac
+case $scenario in wan | lines | limits | strict | rules | paths | balance) . scripts/test-wan.sh; exit ;; esac
 
-case $scenario in guard | damage) . scripts/test-guard.sh; exit ;; features) . scripts/test-features.sh; exit ;; vpn) . scripts/test-vpn.sh; exit ;; demo) . scripts/demo.sh; exit ;; esac
+case $scenario in guard | damage) . scripts/test-guard.sh; exit ;; features) . scripts/test-features.sh; exit ;; vpn) . scripts/test-vpn.sh; exit ;; dns) . scripts/test-dns.sh; exit ;; demo) . scripts/demo.sh; exit ;; esac
 
 if [ $scenario = safety ]; then
 before=$(nft list ruleset; ip -4 addr; ip -4 route)

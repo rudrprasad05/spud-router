@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const [base, password, out] = process.argv.slice(2);
-const pages = ["", "devices", "usage", "activity", "tools", "internet", "limits", "interfaces", "networks", "vpn", "firewall", "connect", "settings"];
+const pages = ["", "devices", "usage", "activity", "tools", "internet", "limits", "interfaces", "networks", "dns", "vpn", "firewall", "connect", "settings"];
 const profile = mkdtempSync(join(tmpdir(), "panel-"));
 mkdirSync(out, { recursive: true });
 const chrome = spawn(process.env.CHROME ?? "google-chrome", ["--headless=new", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",

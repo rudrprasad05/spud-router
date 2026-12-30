@@ -10,7 +10,7 @@ import {
 } from "@/components/kana/page";
 import { SpecList } from "@/components/kana/spec";
 import { ToneBadge } from "@/components/kana/status";
-import { SelectField, TextField } from "@/components/field";
+import { SelectField, SwitchField, TextField } from "@/components/field";
 import { Button } from "@/components/ui/button";
 import {
   Sheet,
@@ -93,6 +93,7 @@ function blank(config: Config, ifs: Interface[]): Network {
     vlan: free ? 0 : Math.max(10, ...config.networks.map((n) => n.vlan + 10)),
     address,
     access: "full",
+    discover: false,
     dhcp: {
       mode: "external",
       ...suggestRange(address),
@@ -241,6 +242,12 @@ function NetworkSheet({
             onChange={(v) => set({ access: v as Access })}
             options={ACCESS}
             hint={ACCESS.find((a) => a.value === n.access)?.hint}
+          />
+          <SwitchField
+            label="Share announcements of printers, speakers and screens"
+            hint="Networks with this switched on find each other's devices (mDNS). Who may connect stays the same."
+            checked={n.discover}
+            onChange={(discover) => set({ discover })}
           />
           <SelectField
             label="Addresses are given out by (DHCP)"

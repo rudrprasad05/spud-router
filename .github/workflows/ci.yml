@@ -36,9 +36,9 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq nftables dnsmasq-base uidmap iproute2 wireguard-tools
           # The runner's kernel keeps the queue modules in a separate package.
-          sudo modprobe -a sch_cake sch_htb sch_ingress ifb act_mirred cls_matchall 2>/dev/null || {
+          sudo modprobe -a sch_cake sch_htb sch_ingress ifb act_mirred cls_matchall wireguard 2>/dev/null || {
             sudo apt-get install -y -qq "linux-modules-extra-$(uname -r)"
-            sudo modprobe -a sch_cake sch_htb sch_ingress ifb act_mirred cls_matchall
+            sudo modprobe -a sch_cake sch_htb sch_ingress ifb act_mirred cls_matchall wireguard
           }
           # Ubuntu blocks unprivileged user namespaces by default.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0

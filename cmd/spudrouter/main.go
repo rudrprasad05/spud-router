@@ -25,6 +25,7 @@ import (
 	"github.com/rudrprasad05/spud-router/internal/events"
 	"github.com/rudrprasad05/spud-router/internal/listener"
 	"github.com/rudrprasad05/spud-router/internal/monitor"
+	"github.com/rudrprasad05/spud-router/internal/names"
 	"github.com/rudrprasad05/spud-router/internal/netstate"
 	"github.com/rudrprasad05/spud-router/internal/notify"
 	"github.com/rudrprasad05/spud-router/internal/usage"
@@ -157,8 +158,9 @@ func serve(listen, data string) error {
 		}
 		return n
 	}
-	tell, names := notify.Open(data), ddns.Open(data, ev)
-	ev.Tell, links.Switched = tell.Add, names.Kick
+	tell, public, filter := notify.Open(data), ddns.Open(data, ev), names.NewFilter(data)
+	ev.Tell, links.Switched = tell.Add, public.Kick
+	eng.Filter = filter.Current
 	eng.Start()
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -166,7 +168,13 @@ func serve(listen, data string) error {
 	go watch(ctx, eng, reg, mon, use, links, ev)
 	go links.Run(ctx)
 	go tell.Run(ctx)
-	go names.Run(ctx)
+	go public.Run(ctx)
+	go filter.Run(ctx, func() config.Filter {
+		if c := eng.Active(); c.Mode == config.ModeManaged && c.DNS.Mode == config.ServiceBuiltin {
+			return c.DNS.Filter
+		}
+		return config.Filter{}
+	}, eng.RefreshNames)
 	go every(ctx, time.Minute, func() { reg.ResolveNames(ctx) })
 
 	hosts := []string{}
@@ -175,7 +183,7 @@ func serve(listen, data string) error {
 			hosts = append(hosts, h)
 		}
 	}
-	s := &api.Server{Version: version, Started: time.Now(), Engine: eng, Devices: reg, Monitor: mon, Auth: a, Log: ev, Hosts: hosts, WAN: links, Usage: use, Notify: tell, DDNS: names, Data: data, OnlyTLS: env("SPUDROUTER_HTTPS", "") == "require"}
+	s := &api.Server{Version: version, Started: time.Now(), Engine: eng, Devices: reg, Monitor: mon, Auth: a, Log: ev, Hosts: hosts, WAN: links, Usage: use, Notify: tell, DDNS: public, Filter: filter, Data: data, OnlyTLS: env("SPUDROUTER_HTTPS", "") == "require"}
 	srv := &http.Server{Addr: listen, Handler: s.Handler(), ConnContext: listener.Context, ErrorLog: log.New(io.Discard, "", 0), ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout: 15 * time.Second, IdleTimeout: time.Minute, MaxHeaderBytes: 16 << 10}
 	if c := a.SetupCode(); c != "" {

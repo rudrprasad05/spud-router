@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/rudrprasad05/spud-router/internal/config"
+	"github.com/rudrprasad05/spud-router/internal/names"
 )
 
 // Table is the only nftables table this program owns.
@@ -20,10 +21,11 @@ const Table = "spudrouter"
 
 // Resolved is a config with hardware addresses mapped to the interface names in use now.
 type Resolved struct {
-	Config config.Config
-	WAN    []string // connected internet cards, sorted by name
-	Links  []Link   // the same cards with their settings, in priority order
-	Nets   []Net
+	Filter, FilterTag string // file with blocked names for dnsmasq
+	Config            config.Config
+	WAN               []string // connected internet cards, sorted by name
+	Links             []Link   // the same cards with their settings, in priority order
+	Nets              []Net
 	// Trusted are the host's own container networks and tunnels. Any other interface without a
 	// role is treated like the internet, so a card nobody configured is never let in.
 	Trusted []string
@@ -44,6 +46,7 @@ type Link struct {
 // is cut off right now. It is kept on disk so a restart does not forget it.
 type Runtime struct {
 	Active  string              `json:"active"`  // internet card in use; empty leaves the host's own choice
+	Usable  []string            `json:"usable"`  // internet cards that reach the internet
 	Stopped []string            `json:"stopped"` // internet cards whose data plan is used up
 	Paused  []string            `json:"paused"`  // targets a schedule cuts off now
 	Devices map[string][]string `json:"devices"` // addresses of devices named in limits, schedules and blocks
@@ -149,8 +152,11 @@ func NFT(r Resolved) string {
 	set(&b, "lan", "ifname", names(lans))
 	set(&b, "blocked_mac", "ether_addr", macs)
 	set(&b, "blocked_ip", "ipv4_addr", ips)
+	if r.Config.DNS.Force {
+		set(&b, "dns_server", "ipv4_addr", dnsServers(r.Config))
+	}
 	for _, l := range liveSets(r) {
-		if l.typ == "ipv4_addr : classid" {
+		if strings.Contains(l.typ, ":") {
 			set(&b, l.name, l.typ, l.elems, "map")
 		} else {
 			set(&b, l.name, l.typ, l.elems)
@@ -197,6 +203,11 @@ func NFT(r Resolved) string {
 
 	// Restricted networks may use DHCP, DNS and ping on the router, nothing else.
 	p("\tchain to_router {")
+	for _, n := range r.Nets {
+		if n.Discover {
+			p("\t\tiifname %q udp dport 5353 accept", n.Link)
+		}
+	}
 	p("\t\tudp dport { 53, 67 } accept\n\t\ttcp dport 53 accept")
 	p("\t\tmeta l4proto { icmp, ipv6-icmp } accept")
 	p("\t\tcounter drop\n\t}")
@@ -213,6 +224,7 @@ func NFT(r Resolved) string {
 	p("\t\tiifname @wan oifname @paused_net drop")
 	p("\t\toifname @stopped_wan drop")
 	p("\t\tiifname @stopped_wan drop")
+	strict(p, r)
 	if r.Config.AskNew { // before open connections, so taking the permission away works at once
 		p("\t\tiifname @lan ether saddr != @known_mac counter drop")
 	}
@@ -232,6 +244,9 @@ func NFT(r Resolved) string {
 		p("\t\tiifname @wan ct status dnat accept")
 	}
 	p("\t\tiifname @wan counter drop")
+	if r.Config.DNS.Force { // DNS over TLS would pass by; devices then use plain DNS, which comes here
+		p("\t\tiifname @lan oifname @wan ip saddr != @dns_server meta l4proto { tcp, udp } th dport 853 counter reject")
+	}
 	hair := slices.ContainsFunc(r.Config.Forwards, func(f config.Forward) bool { return !f.Off }) && len(subnets) > 0
 	rules(p, r, false)
 	for _, n := range r.Nets {
@@ -274,6 +289,9 @@ func NFT(r Resolved) string {
 	p("\t}")
 
 	p("\tchain dstnat {\n\t\ttype nat hook prerouting priority dstnat - 5; policy accept;")
+	if r.Config.DNS.Force { // questions to servers at home are the owner's choice and stay as they are
+		p("\t\tiifname @lan ip saddr != @dns_server ip daddr != { %s } fib daddr type != local meta l4proto { tcp, udp } th dport 53 redirect to :53", private)
+	}
 	for _, f := range r.Config.Forwards {
 		if f.Off {
 			continue
@@ -303,6 +321,19 @@ func NFT(r Resolved) string {
 	}
 	p("\t}\n}")
 	return b.String()
+}
+
+// dnsServers lists servers at home, which must reach their own upstream servers.
+func dnsServers(c config.Config) (out []string) {
+	for _, n := range c.Networks {
+		out = append(out, n.DHCP.DNS...)
+	}
+	for _, z := range c.DNS.Zones {
+		out = append(out, z.Server)
+	}
+	out = append(out, c.DNS.Upstreams...)
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 func source(s string) string {
@@ -417,7 +448,15 @@ func Dnsmasq(r Resolved, dir, user, group string) string {
 	if r.Config.DNS.Mode == config.ServiceBuiltin {
 		p("port=53\ndomain-needed\nbogus-priv\nstop-dns-rebind\ncache-size=5000\nexpand-hosts\nlocal=/%s/", r.Config.Domain)
 		for _, u := range r.Config.DNS.Upstreams {
-			p("server=%s", u)
+			if !r.Config.DNS.Encrypt {
+				p("server=%s", u)
+			}
+		}
+		if r.Config.DNS.Encrypt {
+			p("server=%s", names.Local+"#"+names.Port)
+		}
+		if r.Filter != "" {
+			p("conf-file=%s # version %s", r.Filter, r.FilterTag)
 		}
 		for _, z := range r.Config.DNS.Zones {
 			// Answers with private addresses are the point of such a server.

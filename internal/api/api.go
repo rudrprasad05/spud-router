@@ -21,6 +21,7 @@ import (
 	"github.com/rudrprasad05/spud-router/internal/events"
 	"github.com/rudrprasad05/spud-router/internal/listener"
 	"github.com/rudrprasad05/spud-router/internal/monitor"
+	"github.com/rudrprasad05/spud-router/internal/names"
 	"github.com/rudrprasad05/spud-router/internal/netstate"
 	"github.com/rudrprasad05/spud-router/internal/notify"
 	"github.com/rudrprasad05/spud-router/internal/usage"
@@ -43,6 +44,7 @@ type Server struct {
 	Usage   *usage.Store
 	Notify  *notify.Sender
 	DDNS    *ddns.Updater
+	Filter  *names.Filter
 	Data    string // state directory
 	OnlyTLS bool   // send browsers from HTTP to HTTPS
 	scan    atomic.Bool
