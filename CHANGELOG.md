@@ -1,6 +1,8 @@
 # Changelog
 
-## v0.4.0
+## v0.4.1
+
+v0.4.0 was tagged but never published, because its release checks could not start. Its changes are all here.
 
 Nothing changes on a running router until you switch something on.
 

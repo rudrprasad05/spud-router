@@ -49,7 +49,7 @@ check:
 	bash -n scripts/release/package.sh
 	bash -n deploy/spudrouter-update
 	sh -n deploy/spudrouter-early
-	cd web && npm run check
+	cd web && npm ci --ignore-scripts --dry-run >/dev/null && npm run check
 
 test:
 	go test ./...
