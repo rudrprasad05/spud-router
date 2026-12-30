@@ -4,9 +4,12 @@ package monitor
 import (
 	"context"
 	"encoding/json"
+	"github.com/rudrprasad05/spud-router/internal/events"
+	"math"
 	"math/rand/v2"
 	"net"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -45,7 +48,49 @@ type Monitor struct {
 	prevAt   time.Time
 	minute   []sample
 	latency  map[string]*Latency
+	hour     []sample // minutes of the current hour
+	month    []sample // every hour, last 31 days, kept on disk
+	path     string
 	fineKeep int
+}
+
+// point is a sample as it is stored.
+type point struct {
+	At int64              `json:"at"`
+	Rx map[string]float64 `json:"rx"`
+	Tx map[string]float64 `json:"tx"`
+}
+
+// Open continues the history in dir.
+func Open(dir string, tick time.Duration) *Monitor {
+	m := New(tick)
+	m.path = filepath.Join(dir, "traffic.json")
+	var l []point
+	if _, err := events.ReadJSON(m.path, &l); err != nil {
+		events.SetAside(m.path)
+	}
+	for _, p := range l {
+		m.month = append(m.month, sample{p.At, p.Rx, p.Tx})
+	}
+	return m
+}
+
+func (m *Monitor) save() {
+	if m.path == "" {
+		return
+	}
+	l := make([]point, len(m.month))
+	round := func(in map[string]float64) map[string]float64 {
+		out := map[string]float64{}
+		for k, v := range in {
+			out[k] = math.Round(v)
+		}
+		return out
+	}
+	for i, s := range m.month {
+		l[i] = point{s.at, round(s.rx), round(s.tx)}
+	}
+	_ = events.WriteJSON(m.path, l)
 }
 
 func New(tick time.Duration) *Monitor {
@@ -76,8 +121,14 @@ func (m *Monitor) Sample(ifs []netstate.Interface, now time.Time) {
 	m.fine = push(m.fine, s, m.fineKeep)
 	m.minute = append(m.minute, s)
 	if s.at-m.minute[0].at >= 60_000 {
-		m.coarse = push(m.coarse, average(m.minute), 24*60)
+		a := average(m.minute)
+		m.coarse = push(m.coarse, a, 24*60)
 		m.minute = nil
+		if m.hour = append(m.hour, a); a.at-m.hour[0].at >= 3_540_000 {
+			m.month = push(m.month, average(m.hour), 31*24)
+			m.hour = nil
+			m.save()
+		}
 	}
 }
 
@@ -106,12 +157,16 @@ func average(l []sample) sample {
 	return out
 }
 
-func (m *Monitor) Series(long bool) Series {
+// Series returns the last ten minutes, or "24h" or "30d".
+func (m *Monitor) Series(span string) Series {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	src := m.fine
-	if long {
+	switch span {
+	case "24h":
 		src = m.coarse
+	case "30d":
+		src = m.month
 	}
 	out := Series{[]int64{}, map[string][]*float64{}, map[string][]*float64{}}
 	for i, s := range src {

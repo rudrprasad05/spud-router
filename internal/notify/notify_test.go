@@ -2,10 +2,12 @@ package notify
 
 import (
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rudrprasad05/spud-router/internal/events"
 )
@@ -59,5 +61,27 @@ func TestSend(t *testing.T) {
 		if n.Set(bad) == nil {
 			t.Errorf("accepted %+v", bad)
 		}
+	}
+}
+
+func TestSyslog(t *testing.T) {
+	c, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	n := Open(t.TempDir())
+	if n.Set(Settings{Syslog: "log.example.org"}) == nil {
+		t.Error("a name was accepted, and looking it up could block")
+	}
+	if err := n.Set(Settings{Syslog: c.LocalAddr().String()}); err != nil {
+		t.Fatal(err)
+	}
+	n.Add(events.Event{At: 1_800_000_000, Level: "warning", Kind: "card", Text: "two\nlines"})
+	b := make([]byte, 500)
+	_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
+	k, _, err := c.ReadFrom(b)
+	if s := string(b[:k]); err != nil || !strings.HasPrefix(s, "<28>1 2027-01-15T08:00:00Z ") || !strings.HasSuffix(s, " spudrouter - card - two lines") {
+		t.Errorf("%q %v", s, err)
 	}
 }

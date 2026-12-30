@@ -5,7 +5,7 @@ in_ guest ip addr add 192.168.60.77/24 dev eth0; in_ guest ip route add default 
 in_ home ip addr add 192.168.50.51/24 dev eth0
 tun=$(api POST vpn/import "$(printf '[Interface]\nPrivateKey=%s\nAddress=10.66.0.2/32\nDNS=10.66.0.1\n[Peer]\nPublicKey=%s\nEndpoint=198.51.100.7:51820\nAllowedIPs=0.0.0.0/0\n' "$(wg genkey)" "$(wg genkey | wg pubkey)" | jq -Rs '{File:.}')")
 change "$(cfg managed "c['networks'].append(dict(id='vpn',name='VPN',parent='vpn',vlan=0,address='10.8.0.1/24',access='full',dhcp=dict(mode='off',start='',end='',leaseMinutes=0,dns=[])))
-c['dns']['filter'].update(block=['ads.example.com'],allow=['news.example.com'])
+c['dns']['filter'].update(block=['ads.example.com'],allow=['news.example.com'],free=['network:guest'])
 c['tunnels']=[dict(json.loads('''$tun'''),id='t1',name='Provider')]; c['networks'][0]['autoPorts']=True; c['shield'].update(lists=['http://198.51.100.7:88/none'],block=['xx'])
 c['paths']=[dict(target='device:$hmac',wan='vpn:t1',only=False),dict(target='network:guest',wan='$wan',only=False)]
 c['vpn']=dict(port=51821,host='home.example.org',peers=[dict(name='Phone',key='$(wg genkey | wg pubkey)',ip='10.8.0.2',off=False)])

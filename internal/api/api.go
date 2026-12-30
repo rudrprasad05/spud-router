@@ -151,7 +151,7 @@ func (s *Server) Handler() http.Handler {
 		reply(w, 200, ifs)
 	})
 	prv.HandleFunc("GET /api/traffic", func(w http.ResponseWriter, r *http.Request) {
-		reply(w, 200, s.Monitor.Series(r.URL.Query().Get("range") == "24h"))
+		reply(w, 200, s.Monitor.Series(r.URL.Query().Get("range")))
 	})
 	prv.HandleFunc("GET /api/events", func(w http.ResponseWriter, _ *http.Request) { reply(w, 200, s.Log.List()) })
 	prv.HandleFunc("GET /api/devices", func(w http.ResponseWriter, _ *http.Request) { reply(w, 200, s.Devices.List()) })

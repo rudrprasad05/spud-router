@@ -45,6 +45,18 @@ no_ "and devices cannot use encrypted DNS elsewhere" in_ home python3 -c "import
 change "$(cfg managed "c['dns']['upstreams']=['198.51.100.7']; c['dns'].update($F); c['networks'][0]['dhcp']['dns']=['192.168.50.42']")"
 is "a DNS server at home still reaches the internet" "$(ask 198.51.100.7 ads.example.com)" 1.1.1.1
 
+change "$(cfg managed "c['dns']['upstreams']=['198.51.100.7']; c['dns'].update(force=True, filter=dict(lists=[],block=['ads.example.com'],allow=[],free=['network:guest'])); c['dns']['records']=[dict(name='box.home.lan',ip='192.168.50.9')]")"
+soon "with an exception for guests, home is still blocked" ads.example.com "none(3)"
+is "and guests are not" "$(ask 192.168.60.1 ads.example.com guest)" 1.1.1.1
+is "also when they ask another server" "$(ask 198.51.100.7 ads.example.com guest)" 1.1.1.1
+is "they find the names of home" "$(ask 192.168.60.1 box.home.lan guest)" 192.168.50.9
+no_ "the second server is closed to the internet side" in_ isp python3 -c "import socket;socket.create_connection(('203.0.113.2',5354),1)"
+pkill -f dnsmasq-open; for _ in $(seq 60); do [ "$(ask 192.168.60.1 ads.example.com guest)" = 1.1.1.1 ] && break; sleep .5; done
+is "the second server comes back" "$(ask 192.168.60.1 ads.example.com guest)" 1.1.1.1
+change "$(cfg managed "c['dns']['upstreams']=['198.51.100.7']; c['dns'].update(force=False, filter=dict(lists=[],block=['ads.example.com'],allow=[],free=['device:$hmac']))")"
+is "one device can be exempt" "$(ask 192.168.50.1 ads.example.com)" 1.1.1.1
+is "and others are not" "$(ask 192.168.60.1 ads.example.com guest)" "none(3)"
+
 cat >"$bin/mdns.py" <<'P'
 """listen SECONDS: print announcements. Otherwise announce one text."""
 import socket, struct, sys, time

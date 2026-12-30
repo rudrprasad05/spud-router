@@ -97,6 +97,7 @@ function Alerts() {
         {text("user", "Mail account")}
         {text("password", "Mail password", "", true)}
         {text("webhook", "Webhook", "https://…")}
+        {text("syslog", "Log server (syslog)", "192.168.1.20")}
       </div>
       <div className="flex gap-2">
         <Button disabled={!edited || busy} onClick={() => void save(false)}>

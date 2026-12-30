@@ -152,7 +152,7 @@ func serve(listen, data string) error {
 	if err != nil {
 		return err
 	}
-	mon := monitor.New(tick)
+	mon := monitor.Open(data, tick)
 	links := wan.New(data)
 	links.Settings, links.Engine, links.Monitor, links.Usage, links.Log, links.Devices = checks(), eng, mon, use, ev, reg.Addresses
 	links.Known = reg.Known

@@ -297,6 +297,9 @@ func Normalize(c Config) Config {
 		c.DNS.Zones[i].Domain = strings.ToLower(strings.TrimSpace(c.DNS.Zones[i].Domain))
 	}
 	c.VPN.Peers = append([]Peer{}, c.VPN.Peers...)
+	for i, p := range c.VPN.Peers {
+		c.VPN.Peers[i].Networks = append([]string{}, p.Networks...)
+	}
 	c.Tunnels = append([]Tunnel{}, c.Tunnels...)
 	c.Shield = c.Shield.normalize()
 	c.Blocked = append([]string{}, c.Blocked...)
@@ -727,6 +730,14 @@ func (c Config) Validate() error {
 	}
 	if len(c.Limits) > maxLimits {
 		bad("at most %d speed limits are possible", maxLimits)
+	}
+	seen = map[string]bool{}
+	for _, t := range c.DNS.Filter.Free {
+		target("exception from blocking", t)
+		if seen[t] {
+			bad("%s is listed twice as an exception from blocking", t)
+		}
+		seen[t] = true
 	}
 	seen = map[string]bool{}
 	for _, v := range c.Schedules {

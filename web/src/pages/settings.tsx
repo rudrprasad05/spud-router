@@ -20,6 +20,7 @@ import {
   useUpdate,
 } from "@/lib/api";
 import { useDraft } from "@/lib/draft";
+import { findReservations } from "@/lib/import";
 
 function Mode() {
   const { config, edit } = useDraft();
@@ -141,36 +142,39 @@ function Import() {
   const [token, setToken] = useState("");
   const [leases, setLeases] = useState("no");
   const [busy, setBusy] = useState(false);
+  const merge = (all: Reservation[]) => {
+    const nets = config?.networks ?? [];
+    const fits = all.filter(
+      (r) =>
+        nets.some((n) => inside(n.address, r.ip)) &&
+        !nets.some((n) => n.address.split("/")[0] === r.ip) &&
+        !config?.reservations.some((o) => o.mac === r.mac || o.ip === r.ip),
+    );
+    edit((c) => {
+      for (const r of fits) {
+        const used = c.reservations.some(
+          (o) => o.name && o.name.toLowerCase() === r.name.toLowerCase(),
+        );
+        c.reservations.push(used ? { ...r, name: "" } : r);
+      }
+    });
+    const added = fits.length;
+    toast.info(
+      `${added} of ${all.length} addresses are in your draft.` +
+        (added < all.length
+          ? " The rest are reserved already or not in your networks."
+          : ""),
+    );
+  };
   const run = async () => {
     setBusy(true);
     try {
-      const all = await api<Reservation[]>("POST", "import/technitium", {
-        address,
-        token,
-        leases: leases === "yes",
-      });
-      const nets = config?.networks ?? [];
-      let added = 0;
-      const fits = all.filter(
-        (r) =>
-          nets.some((n) => inside(n.address, r.ip)) &&
-          !nets.some((n) => n.address.split("/")[0] === r.ip) &&
-          !config?.reservations.some((o) => o.mac === r.mac || o.ip === r.ip),
-      );
-      edit((c) => {
-        for (const r of fits) {
-          const used = c.reservations.some(
-            (o) => o.name && o.name.toLowerCase() === r.name.toLowerCase(),
-          );
-          c.reservations.push(used ? { ...r, name: "" } : r);
-        }
-      });
-      added = fits.length;
-      toast.info(
-        `${added} of ${all.length} addresses are in your draft.` +
-          (added < all.length
-            ? " The rest are reserved already or not in your networks."
-            : ""),
+      merge(
+        await api<Reservation[]>("POST", "import/technitium", {
+          address,
+          token,
+          leases: leases === "yes",
+        }),
       );
       setToken("");
     } catch (e) {
@@ -179,47 +183,67 @@ function Import() {
     setBusy(false);
   };
   return (
-    <form
-      className="grid items-start gap-4 sm:grid-cols-2"
-      onSubmit={(e) => {
-        e.preventDefault();
-        void run();
-      }}
-    >
-      <TextField
-        label="Technitium address"
-        mono
-        value={address}
-        onChange={setAddress}
-        placeholder="192.168.1.1"
-      />
-      <TextField
-        label="API token"
-        type="password"
-        autoComplete="off"
-        value={token}
-        onChange={setToken}
-        hint="Create one in Technitium under Administration, Sessions. It is used once and not stored."
-      />
-      <SelectField
-        label="Take over"
-        value={leases}
-        onChange={setLeases}
-        options={[
-          { value: "no", label: "Reserved addresses" },
-          { value: "yes", label: "Reserved and current addresses" },
-        ]}
-      />
-      <div className="flex items-end sm:h-full sm:pb-0.5">
-        <Button
-          type="submit"
-          variant="outline"
-          disabled={!address || !token || busy}
-        >
-          {busy ? "Reading…" : "Import"}
-        </Button>
-      </div>
-    </form>
+    <div className="flex flex-col gap-5">
+      <label className="flex flex-col gap-1.5 text-[13px]">
+        <span className="font-medium">Settings file of another router</span>
+        <input
+          type="file"
+          className="text-xs file:mr-3 file:rounded-md file:border file:bg-card file:px-3 file:py-2 file:text-foreground"
+          onChange={async (e) => {
+            const f = e.target.files?.[0];
+            e.target.value = "";
+            if (!f) return;
+            const all = findReservations(await f.text());
+            if (all.length) merge(all);
+            else toast.error("No reserved address was found in this file.");
+          }}
+        />
+        <span className="text-xs text-muted-foreground">
+          Read here in your browser. It is not sent anywhere.
+        </span>
+      </label>
+      <form
+        className="grid items-start gap-4 sm:grid-cols-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void run();
+        }}
+      >
+        <TextField
+          label="Technitium address"
+          mono
+          value={address}
+          onChange={setAddress}
+          placeholder="192.168.1.1"
+        />
+        <TextField
+          label="API token"
+          type="password"
+          autoComplete="off"
+          value={token}
+          onChange={setToken}
+          hint="Create one in Technitium under Administration, Sessions. It is used once and not stored."
+        />
+        <SelectField
+          label="Take over"
+          value={leases}
+          onChange={setLeases}
+          options={[
+            { value: "no", label: "Reserved addresses" },
+            { value: "yes", label: "Reserved and current addresses" },
+          ]}
+        />
+        <div className="flex items-end sm:h-full sm:pb-0.5">
+          <Button
+            type="submit"
+            variant="outline"
+            disabled={!address || !token || busy}
+          >
+            {busy ? "Reading…" : "Import"}
+          </Button>
+        </div>
+      </form>
+    </div>
   );
 }
 
@@ -633,8 +657,8 @@ export function SettingsPage() {
         <Backup />
       </Panel>
       <Panel
-        title="Import from Technitium"
-        description="Copies addresses into your reservations. Nothing changes in Technitium."
+        title="Import reserved addresses"
+        description="From Technitium, or from a settings file of Pi-hole, OpenWrt, OPNsense, pfSense, MikroTik, Kea or a table. Nothing changes there."
       >
         <Import />
       </Panel>

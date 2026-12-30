@@ -22,7 +22,8 @@ Docker container next to everything else on the machine. There is nothing to fla
 - **See what is open to the internet**: port forwards, containers and services in one list. Docker opens every published port; one switch closes all but those you choose.
 - **Rules between networks**, such as "guests may print". New devices can wait for your approval.
 - **Remote access** with WireGuard. Scan a QR code and your phone is at home.
-- **Blocking of ads, tracking and malware** for the whole house, **encrypted DNS**, and answers for devices that try to go around it.
+- **Two houses as one network**, when the other side has a router with WireGuard.
+- **Blocking of ads, tracking and malware** for the whole house, with exceptions for devices and networks, **encrypted DNS**, and answers for devices that try to go around it.
 - **Printers and speakers across VLANs** (mDNS).
 - **VPN providers** such as Mullvad or Proton for chosen devices or networks.
 - **Known attackers and countries** kept out, with lists that renew themselves.
@@ -30,14 +31,14 @@ Docker container next to everything else on the machine. There is nothing to fla
 - **Live connections** of a device, with names.
 - **A connection for each device or network**, with a kill switch if you want one, or all connections at once.
 - **Your own DNS names**, with wildcards, and separate servers for some domains.
-- **Alerts** by ntfy, Telegram, mail or webhook, and a public name that follows your address (DuckDNS, Cloudflare, others).
+- **Alerts** by ntfy, Telegram, mail, webhook or syslog, and a public name that follows your address (DuckDNS, Cloudflare, others).
 - **[API](docs/api.md)** with keys, for Home Assistant and scripts, and metrics for Prometheus.
 - **Tools:** ping, trace, wake a sleeping device, record traffic for Wireshark.
 - **Sign in with an authenticator app**, and a second password that only looks.
 - **Signed updates** at a time you choose. A version that does not start is taken back.
-- **Backup and restore**, and import of reserved addresses from Technitium.
+- **Backup and restore**, and import of reserved addresses from Technitium, Pi-hole, OpenWrt, OPNsense, pfSense, MikroTik and others.
 - **Reserved addresses, blocked devices, port forwards** with ranges and allowed senders.
-- **Monitoring:** traffic per card and device, latency, packet loss, connections, activity log.
+- **Monitoring:** traffic per card for a month and per device, latency, packet loss, connections, activity log.
 - **Changes that undo themselves.** You see the exact plan first. After applying you have 60 seconds to confirm, or the old configuration returns, also after a crash or power cut.
 
 ## Two modes

@@ -67,6 +67,7 @@ type Engine struct {
 	timer   *time.Timer
 	owned   owned
 	dns     *dnsmasq
+	open    *dnsmasq // refuses nothing, for the devices that are exempt from blocking
 	lastErr string
 	live    render.Runtime
 	queued  map[string]string // tc commands in force by card
@@ -94,13 +95,13 @@ type Engine struct {
 }
 
 func Open(dir string, log *events.Log) (*Engine, error) {
-	for _, d := range []string{"revisions", "dnsmasq"} {
+	for _, d := range []string{"revisions", "dnsmasq", "dnsmasq-open"} {
 		if err := os.MkdirAll(filepath.Join(dir, d), 0o700); err != nil {
 			return nil, err
 		}
 	}
 	e := &Engine{dir: dir, log: log, current: config.Default(), Window: 60 * time.Second,
-		secure: names.NewEncryptor(), dns: &dnsmasq{dir: filepath.Join(dir, "dnsmasq")}}
+		secure: names.NewEncryptor(), dns: &dnsmasq{dir: filepath.Join(dir, "dnsmasq")}, open: &dnsmasq{dir: filepath.Join(dir, "dnsmasq-open")}}
 	if b, err := os.ReadFile(e.path("config.json")); err == nil {
 		var c config.Config
 		bad := json.Unmarshal(b, &c)
@@ -180,6 +181,7 @@ func (e *Engine) Stop() {
 		e.timer.Stop()
 	}
 	e.dns.stop()
+	e.open.stop()
 }
 
 // Release returns to observe mode and removes everything this program added to the host. It is
@@ -518,6 +520,15 @@ func (e *Engine) plan(ctx context.Context, c config.Config, found map[string][]s
 			}
 		}
 	}
+	for _, s := range c.Sites() { // our route would take over the way to the internet
+		for _, i := range ifs {
+			for _, ip := range i.Prefixes() {
+				if ip.Overlaps(s) {
+					fail("The network %s behind a VPN device overlaps %s on %s.", s, ip.Masked(), i.Name)
+				}
+			}
+		}
+	}
 	if strict := netstate.StrictPaths(r.WAN); len(r.Links) > 1 && len(strict) > 0 {
 		warn("The host drops answers on %s while another connection is in use (rp_filter=1), so failover cannot check it. Run on the host: sudo sysctl -w net.ipv4.conf.all.rp_filter=2", strings.Join(strict, ", "))
 	}
@@ -837,6 +848,9 @@ func describeDNS(a, b config.DNS, add func(string, ...any)) {
 		}
 	}
 	turn(a.Encrypt, b.Encrypt, "Encrypt DNS questions to the internet", "Send DNS questions to the internet unencrypted")
+	diff(a.Filter.Free, b.Filter.Free, func(t string) (string, string) {
+		return t, "exception from blocking for " + strings.TrimPrefix(strings.SplitN(t, ":", 2)[1], "ip:")
+	}, add)
 	turn(a.Force, b.Force, "Answer all DNS questions here, also those to other servers", "Let devices use other DNS servers")
 	name := func(s string) (string, string) { return s, s }
 	list := func(what string) func(string, ...any) {

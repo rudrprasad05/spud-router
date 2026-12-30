@@ -76,6 +76,7 @@ export type Notify = {
     warnings: boolean;
     ntfy: string;
     ntfyKey: string;
+    syslog: string;
     telegram: string;
     chat: string;
     webhook: string;
@@ -96,7 +97,13 @@ export type PublicName = {
   error: string;
 };
 export type Hop = { ttl: number; address: string; ms: number };
-export type Peer = { name: string; key: string; ip: string; off: boolean };
+export type Peer = {
+  name: string;
+  key: string;
+  ip: string;
+  off: boolean;
+  networks: string[];
+};
 export type Tunnel = {
   id: string;
   name: string;
@@ -146,7 +153,12 @@ export type Config = {
     zones: { domain: string; server: string }[];
     encrypt: boolean;
     force: boolean;
-    filter: { lists: string[]; block: string[]; allow: string[] };
+    filter: {
+      lists: string[];
+      block: string[];
+      allow: string[];
+      free: string[];
+    };
   };
   interfaces: Record<string, Role>;
   networks: Network[];
@@ -433,7 +445,7 @@ export const useTraffic = (range: string) =>
   useQuery({
     queryKey: ["traffic", range],
     queryFn: () => api<Series>("GET", `traffic?range=${range}`),
-    refetchInterval: range === "24h" ? 30_000 : 2000,
+    refetchInterval: range === "10m" ? 2000 : 30_000,
   });
 
 /** Cards a person can plug in. VLAN links share their card's hardware address, so leave them out. */
@@ -476,6 +488,7 @@ export function removeNetwork(c: Config, id: string) {
   c.paths = c.paths.filter((p) => p.target !== gone);
   for (const s of c.schedules) s.targets = s.targets.filter((t) => t !== gone);
   c.schedules = c.schedules.filter((s) => s.targets.length > 0);
+  c.dns.filter.free = c.dns.filter.free.filter((t) => t !== gone);
 }
 /** The first address of a network that neither the router nor a listed device uses. */
 export function freeAddress(address: string, used: string[]): string | null {
@@ -499,8 +512,7 @@ export function peerFile(o: {
   return `[Interface]
 PrivateKey = ${o.privateKey}
 Address = ${o.ip}/32
-DNS = ${o.dns}
-
+${o.dns ? `DNS = ${o.dns}\n` : ""}
 [Peer]
 PublicKey = ${o.serverKey}
 Endpoint = ${host}:${o.port}

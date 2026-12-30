@@ -66,6 +66,7 @@ describe("remote access", () => {
       ],
       limits: [{ target: "network:a" }],
       paths: [{ target: "network:a" }],
+      dns: { filter: { free: ["network:a", "network:b"] } },
       schedules: [
         { targets: ["network:a"] },
         { targets: ["network:a", "network:b"] },
@@ -76,6 +77,7 @@ describe("remote access", () => {
       [c.networks, c.rules, c.limits, c.paths].map((l) => l.length),
     ).toEqual([1, 1, 0, 0]);
     expect(c.schedules).toEqual([{ targets: ["network:b"] }]);
+    expect(c.dns.filter.free).toEqual(["network:b"]);
   });
 });
 

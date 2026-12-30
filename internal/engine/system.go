@@ -122,6 +122,11 @@ func (e *Engine) execute(c config.Config) error {
 		if err := e.ensureNet(n, &want); err != nil {
 			return fmt.Errorf("%s: %w", n.Name, err)
 		}
+		if n.VPN() {
+			if err := ensureSites(c); err != nil {
+				return fmt.Errorf("%s: %w", n.Name, err)
+			}
+		}
 	}
 	for _, t := range c.Tunnels {
 		if err := e.ensureTunnel(ctx, t, &want); err != nil {
@@ -158,10 +163,18 @@ func (e *Engine) execute(c config.Config) error {
 	}
 	if !render.NeedsDnsmasq(r) {
 		e.dns.stop()
+		e.open.stop()
 		return nil
 	}
 	user, group := dnsUser()
-	return e.dns.ensure(render.Dnsmasq(r, e.dns.dir, user, group), served(r), render.ServesDHCP(r), c.DNS.Mode == config.ServiceBuiltin)
+	if err := e.dns.ensure(render.Dnsmasq(r, e.dns.dir, user, group), served(r), render.ServesDHCP(r), c.DNS.Mode == config.ServiceBuiltin); err != nil {
+		return err
+	}
+	if !r.Unfiltered() {
+		e.open.stop()
+		return nil
+	}
+	return e.open.ensure(render.DnsmasqOpen(r, e.open.dir, user, group), nil, false, true)
 }
 
 func (e *Engine) saveOwned() error { return events.WriteJSON(e.path("owned.json"), e.owned) }
@@ -282,6 +295,7 @@ func encrypted(r render.Resolved) []string {
 
 func (e *Engine) teardown(ctx context.Context) error {
 	e.dns.stop()
+	e.open.stop()
 	_ = e.mirror.Set(nil)
 	_ = e.secure.Set(nil)
 	e.rules, e.loaded = "", ""
@@ -385,7 +399,7 @@ func (e *Engine) drift(r render.Resolved, ifs []netstate.Interface) string {
 	if why := e.shapeDrift(ctx, r); why != "" {
 		return why
 	}
-	if render.NeedsDnsmasq(r) && !e.dns.alive() {
+	if render.NeedsDnsmasq(r) && !e.dns.alive() || r.Unfiltered() && !e.open.alive() {
 		return "the DHCP and DNS server stopped"
 	}
 	if du, err := run(ctx, "", "nft", "list", "chain", "ip", "filter", "DOCKER-USER"); err == nil && len(r.Nets) > 0 && !strings.Contains(du, render.Table) {

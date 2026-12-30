@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { useFilter, type Config } from "@/lib/api";
 import { useDraft } from "@/lib/draft";
 import { shortAge } from "@/lib/format";
+import { useTargets } from "@/pages/limits";
 
 function Dns() {
   const { config, edit } = useDraft();
@@ -256,6 +257,40 @@ function Owned({ kind }: { kind: "block" | "allow" }) {
   );
 }
 
+function Free() {
+  const { config, edit } = useDraft();
+  const { name, options } = useTargets(config);
+  if (!config) return null;
+  const free = config.dns.filter.free;
+  const set = (l: string[]) => edit((c) => void (c.dns.filter.free = l));
+  return (
+    <div className="grid items-start gap-4 sm:grid-cols-2">
+      <SelectField
+        label="Block nothing for"
+        value=""
+        onChange={(v) => v && set([...free, v])}
+        options={options.filter((o) => !free.includes(o.value))}
+        hint="A device or network that needs every name, such as a work computer."
+      />
+      <ul className="text-[13px] sm:pt-[22px]">
+        {free.map((t) => (
+          <li key={t} className="flex items-center gap-3">
+            <span className="min-w-0 flex-1">{name(t)}</span>
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label={`Block for ${name(t)} again`}
+              onClick={() => set(free.filter((x) => x !== t))}
+            >
+              <Trash2 />
+            </Button>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 function Blocking() {
   const { config, live, edit } = useDraft();
   const status = useFilter().data;
@@ -353,6 +388,7 @@ function Blocking() {
         <Owned kind="block" />
         <Owned kind="allow" />
       </div>
+      <Free />
     </div>
   );
 }

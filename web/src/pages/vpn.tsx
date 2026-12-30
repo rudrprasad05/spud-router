@@ -87,12 +87,17 @@ function Peers({ net, status }: { net: Network; status?: VpnStatus }) {
   const { config, live, edit } = useDraft();
   const [name, setName] = useState("");
   const [route, setRoute] = useState("home");
+  const [behind, setBehind] = useState("");
   const [fresh, setFresh] = useState<{ file: string; name: string } | null>(
     null,
   );
   if (!config) return null;
   const vpn = config.vpn;
   const twice = vpn.peers.some((p) => p.name === name.trim());
+  const networks = behind
+    .split(/[\s,]+/)
+    .filter(Boolean)
+    .map(networkOf);
   const add = async () => {
     const ip = freeAddress(
       net.address,
@@ -111,6 +116,7 @@ function Peers({ net, status }: { net: Network; status?: VpnStatus }) {
             key: k.public,
             ip,
             off: false,
+            networks,
           }),
       );
       setFresh({
@@ -118,7 +124,8 @@ function Peers({ net, status }: { net: Network; status?: VpnStatus }) {
         file: peerFile({
           privateKey: k.private,
           ip,
-          dns: net.address.split("/")[0],
+          // Another router keeps its own DNS.
+          dns: networks.length ? "" : net.address.split("/")[0],
           serverKey: status.key,
           host: vpn.host,
           port: vpn.port,
@@ -129,6 +136,7 @@ function Peers({ net, status }: { net: Network; status?: VpnStatus }) {
         }),
       });
       setName("");
+      setBehind("");
     } catch (e) {
       toast.error((e as Error).message);
     }
@@ -161,7 +169,7 @@ function Peers({ net, status }: { net: Network; status?: VpnStatus }) {
                 <span className="min-w-0 flex-1">
                   <span className="font-medium">{p.name}</span>
                   <span className="figures block text-xs text-muted-foreground">
-                    {p.ip}
+                    {[p.ip, ...p.networks].join(", ")}
                     {s && s.down + s.up > 0
                       ? ` · ${formatBytes(s.down)} down, ${formatBytes(s.up)} up`
                       : ""}
@@ -216,7 +224,15 @@ function Peers({ net, status }: { net: Network; status?: VpnStatus }) {
                 : undefined
             }
           />
-          <div className="flex items-end sm:pt-[22px]">
+          <TextField
+            label="Networks behind it"
+            mono
+            value={behind}
+            onChange={setBehind}
+            placeholder="None"
+            hint="Only for another router, such as 192.168.2.0/24. Both houses then reach each other."
+          />
+          <div className="flex items-end">
             <Button
               type="submit"
               variant="outline"

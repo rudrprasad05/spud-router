@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -34,7 +35,8 @@ func allowed(index int, from netip.Addr, ifs []netstate.Interface, c config.Conf
 	}
 	// The kernel names the outer card for WireGuard traffic. Our firewall drops these source
 	// addresses unless they came through the tunnel, so here the address is proof.
-	if n := c.VPNNetwork(); n != nil && c.Mode == config.ModeManaged && from.Is4() && n.Prefix().Contains(from) {
+	if n := c.VPNNetwork(); n != nil && c.Mode == config.ModeManaged && from.Is4() &&
+		(n.Prefix().Contains(from) || slices.ContainsFunc(c.Sites(), func(s netip.Prefix) bool { return s.Contains(from) })) {
 		return true
 	}
 	for _, i := range ifs {

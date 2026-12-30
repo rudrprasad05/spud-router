@@ -24,6 +24,8 @@ type Peer struct {
 	Key  string `json:"key"` // public key
 	IP   string `json:"ip"`
 	Off  bool   `json:"off"`
+	// Networks are behind this device, for example another house with its own router.
+	Networks []string `json:"networks"`
 }
 
 // VPNNetwork returns the network of remote devices, if there is one.
@@ -32,6 +34,21 @@ func (c Config) VPNNetwork() *Network {
 		return &c.Networks[i]
 	}
 	return nil
+}
+
+// Sites lists the networks behind remote devices.
+func (c Config) Sites() (out []netip.Prefix) {
+	if c.VPNNetwork() == nil {
+		return nil
+	}
+	for _, p := range c.VPN.Peers {
+		for _, s := range p.Networks {
+			if n, err := netip.ParsePrefix(s); err == nil && !p.Off {
+				out = append(out, n)
+			}
+		}
+	}
+	return out
 }
 
 // Open lists every port of the router itself that the internet may reach.
@@ -58,7 +75,7 @@ func (c Config) validateVPN(bad func(string, ...any)) {
 	if _, err := netip.ParseAddr(c.VPN.Host); err != nil && c.VPN.Host != "" && !domainRE.MatchString(c.VPN.Host) {
 		bad("VPN: %q is not a public name or address", c.VPN.Host)
 	}
-	seen := map[string]bool{}
+	seen, sites := map[string]bool{}, []netip.Prefix{}
 	for _, p := range c.VPN.Peers {
 		if !ValidLabel(p.Name) || seen[p.Name] {
 			bad("VPN device name %q is not usable or used twice", p.Name)
@@ -71,5 +88,23 @@ func (c Config) validateVPN(bad func(string, ...any)) {
 			bad("%s: %q is not a free address in %s", p.Name, p.IP, n.Name)
 		}
 		seen[p.Name], seen[p.Key], seen[p.IP] = true, true, true
+		for _, s := range p.Networks {
+			q, err := netip.ParsePrefix(s)
+			if err != nil || !q.Addr().Is4() || q != q.Masked() || !q.Addr().IsPrivate() || q.Bits() < 8 {
+				bad("%s: %q is not a private network such as 192.168.2.0/24", p.Name, s)
+				continue
+			}
+			for _, o := range c.Networks {
+				if a, err := netip.ParsePrefix(o.Address); err == nil && a.Overlaps(q) {
+					bad("%s: its network %s overlaps %s. One of the two sides needs other addresses.", p.Name, s, o.Name)
+				}
+			}
+			for _, o := range sites {
+				if o.Overlaps(q) {
+					bad("%s: its network %s is also behind another device", p.Name, s)
+				}
+			}
+			sites = append(sites, q)
+		}
 	}
 }

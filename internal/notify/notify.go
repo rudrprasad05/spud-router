@@ -4,6 +4,7 @@ package notify
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -12,6 +13,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/smtp"
 	"net/url"
 	"os"
@@ -37,6 +39,7 @@ type Settings struct {
 	Password string   `json:"password"`
 	From     string   `json:"from"`
 	To       string   `json:"to"`
+	Syslog   string   `json:"syslog"` // address of a log server, which gets every event
 }
 
 // Hidden stands for a stored secret that the panel does not get to see.
@@ -91,6 +94,14 @@ func (n *Sender) Set(s Settings) error {
 			return errors.New("write the mail server with its port, such as mail.example.org:587")
 		}
 	}
+	if s.Syslog != "" {
+		if _, _, err := net.SplitHostPort(s.Syslog); err != nil {
+			s.Syslog = net.JoinHostPort(s.Syslog, "514")
+		}
+		if a, err := netip.ParseAddrPort(s.Syslog); err != nil || a.Port() == 0 {
+			return errors.New("write the log server as an address, such as 192.168.1.20 or 192.168.1.20:1514")
+		}
+	}
 	if strings.ContainsAny(s.From+s.To, "\r\n") {
 		return errors.New("the mail addresses are not valid")
 	}
@@ -112,13 +123,32 @@ func (n *Sender) Set(s Settings) error {
 func (n *Sender) Add(e events.Event) {
 	n.mu.Lock()
 	want := slices.Contains(n.s.Kinds, e.Kind) && (!n.s.Warnings || e.Level != "info")
+	server := n.s.Syslog
 	n.mu.Unlock()
+	if server != "" {
+		sendSyslog(server, e)
+	}
 	if want {
 		select {
 		case n.queue <- e:
 		default:
 		}
 	}
+}
+
+// sendSyslog sends one line (RFC 5424, UDP). The server is given by address, so this never waits.
+func sendSyslog(server string, e events.Event) {
+	c, err := net.Dial("udp", server)
+	if err != nil {
+		return
+	}
+	defer c.Close()
+	host, _ := os.Hostname()
+	severity := map[string]int{"error": 3, "warning": 4}[e.Level]
+	if severity == 0 {
+		severity = 6
+	}
+	_, _ = fmt.Fprintf(c, "<%d>1 %s %s spudrouter - %s - %s", 3*8+severity, time.Unix(e.At, 0).UTC().Format(time.RFC3339), cmp.Or(host, "-"), e.Kind, strings.ReplaceAll(e.Text, "\n", " "))
 }
 
 func (n *Sender) Run(ctx context.Context) {

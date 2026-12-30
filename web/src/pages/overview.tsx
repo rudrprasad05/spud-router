@@ -34,7 +34,7 @@ import {
 import { formatRate, formatUptime } from "@/lib/format";
 import { RelTime } from "@/components/kana/time";
 
-const RANGES = ["10m", "24h"] as const;
+const RANGES = ["10m", "24h", "30d"] as const;
 
 function Traffic() {
   const [range, setRange] = useState<(typeof RANGES)[number]>("10m");
@@ -98,14 +98,16 @@ function Traffic() {
             { label: "Out", values: up, color: "success" },
           ]}
           format={formatRate}
-          gapMs={range === "24h" ? 180_000 : 10_000}
+          gapMs={{ "10m": 10_000, "24h": 180_000, "30d": 10_800_000 }[range]}
           height={220}
         />
       ) : (
         <p className="py-10 text-center text-[13px] text-muted-foreground">
-          {range === "24h"
-            ? "The first points appear after two minutes."
-            : "Collecting the first samples…"}
+          {range === "30d"
+            ? "The first points appear after two hours."
+            : range === "24h"
+              ? "The first points appear after two minutes."
+              : "Collecting the first samples…"}
         </p>
       )}
     </Panel>

@@ -11,6 +11,7 @@ type Filter struct {
 	Lists []string `json:"lists"` // addresses of block lists
 	Block []string `json:"block"` // each covers everything below it
 	Allow []string `json:"allow"` // exceptions, with everything below
+	Free  []string `json:"free"`  // devices and networks for which nothing is refused
 }
 
 func (f Filter) On() bool { return len(f.Lists)+len(f.Block) > 0 }
@@ -26,7 +27,7 @@ func (f Filter) normalize() Filter {
 		}
 		return out
 	}
-	return Filter{append([]string{}, f.Lists...), clean(f.Block), clean(f.Allow)}
+	return Filter{append([]string{}, f.Lists...), clean(f.Block), clean(f.Allow), append([]string{}, f.Free...)}
 }
 
 func (f Filter) validate(bad func(string, ...any)) {

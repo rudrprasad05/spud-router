@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.6.0
+
+Nothing changes on a running router until you switch something on.
+
+- Connect two houses. A remote device can be another router with its own networks behind it.
+- Block nothing for chosen devices or networks, such as a work computer.
+- Import reserved addresses from Pi-hole, OpenWrt, OPNsense, pfSense, MikroTik, Kea, ISC DHCP or a table. The file is read in your browser only.
+- Traffic history of a month, kept across restarts.
+- Send every event to a log server (syslog).
+
 ## v0.5.0
 
 Nothing changes on a running router until you switch something on.

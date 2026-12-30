@@ -93,7 +93,7 @@ func WireGuard(c config.Config, private string) string {
 	fmt.Fprintf(&b, "[Interface]\nPrivateKey = %s\nListenPort = %d\n", private, c.VPN.Port)
 	for _, p := range c.VPN.Peers {
 		if !p.Off {
-			fmt.Fprintf(&b, "[Peer]\nPublicKey = %s\nAllowedIPs = %s/32\n", p.Key, p.IP)
+			fmt.Fprintf(&b, "[Peer]\nPublicKey = %s\nAllowedIPs = %s\n", p.Key, strings.Join(append([]string{p.IP + "/32"}, p.Networks...), ", "))
 		}
 	}
 	return b.String()
@@ -170,6 +170,25 @@ func NFT(r Resolved) string {
 	if r.Config.DNS.Force {
 		set(&b, "dns_server", "ipv4_addr", dnsServers(r.Config))
 	}
+	if r.Unfiltered() {
+		var macs, ips, nets []string
+		for _, t := range r.Config.DNS.Filter.Free {
+			kind, id := config.Target(t)
+			if ip, ok := strings.CutPrefix(id, "ip:"); ok {
+				ips = append(ips, ip)
+			} else if kind == "device" {
+				macs = append(macs, id)
+			}
+			for _, n := range r.Nets {
+				if kind == "network" && n.ID == id {
+					nets = append(nets, n.Link)
+				}
+			}
+		}
+		set(&b, "free_mac", "ether_addr", macs)
+		set(&b, "free_ip", "ipv4_addr", ips)
+		set(&b, "free_net", "ifname", names(nets))
+	}
 	for _, l := range liveSets(r) {
 		if strings.Contains(l.typ, ":") {
 			set(&b, l.name, l.typ, l.elems, "map")
@@ -196,6 +215,9 @@ func NFT(r Resolved) string {
 	for _, n := range r.Nets {
 		if n.VPN() { // the panel trusts these addresses, so they must have come through the tunnel
 			p("\t\tiifname != { \"lo\", %q } ip saddr %s counter drop", n.Link, n.Prefix().Masked())
+			for _, s := range r.Config.Sites() {
+				p("\t\tiifname != { \"lo\", %q } ip saddr %s counter drop", n.Link, s)
+			}
 		}
 	}
 	p("\t\tiifname @lan ether saddr @blocked_mac drop")
@@ -232,6 +254,9 @@ func NFT(r Resolved) string {
 		}
 	}
 	p("\t\tudp dport { 53, 67 } accept\n\t\ttcp dport 53 accept")
+	if r.Unfiltered() {
+		p("\t\tmeta l4proto { tcp, udp } th dport %d accept", OpenPort)
+	}
 	p("\t\tmeta l4proto { icmp, ipv6-icmp } accept")
 	p("\t\tcounter drop\n\t}")
 
@@ -317,6 +342,7 @@ func NFT(r Resolved) string {
 
 	p("\tchain dstnat {\n\t\ttype nat hook prerouting priority dstnat - 5; policy accept;")
 	tunnelDNS(p, r)
+	unfiltered(p, r)
 	if r.Config.DNS.Force { // questions to servers at home are the owner's choice and stay as they are
 		p("\t\tiifname @lan ip saddr != @dns_server ip daddr != { %s } fib daddr type != local meta l4proto { tcp, udp } th dport 53 redirect to :53", private)
 	}
@@ -571,4 +597,40 @@ func Dnsmasq(r Resolved, dir, user, group string) string {
 		}
 	}
 	return b.String()
+}
+
+// OpenPort is where a second DNS server answers that refuses nothing.
+const OpenPort = 5354
+
+// Unfiltered reports whether some devices ask that second server.
+func (r Resolved) Unfiltered() bool {
+	d := r.Config.DNS
+	return d.Mode == config.ServiceBuiltin && len(r.Nets) > 0 && d.Filter.On() && len(d.Filter.Free) > 0
+}
+
+func unfiltered(p func(string, ...any), r Resolved) {
+	if !r.Unfiltered() {
+		return
+	}
+	for _, who := range []string{"iifname @free_net", "iifname @lan ether saddr @free_mac", "iifname @lan ip saddr @free_ip"} {
+		p("\t\t%s fib daddr type local meta l4proto { tcp, udp } th dport 53 redirect to :%d", who, OpenPort)
+		if r.Config.DNS.Force {
+			p("\t\t%s ip saddr != @dns_server ip daddr != { %s } fib daddr type != local meta l4proto { tcp, udp } th dport 53 redirect to :%d", who, private, OpenPort)
+		}
+	}
+}
+
+// DnsmasqOpen configures the second server. It only answers DNS, and asks the first one for
+// the names of home.
+func DnsmasqOpen(r Resolved, dir, user, group string) string {
+	var nets []Net
+	for _, n := range r.Nets {
+		n.DHCP.Mode = config.ServiceOff
+		nets = append(nets, n)
+	}
+	first := r.Nets[0].Prefix().Addr()
+	r.Nets, r.Filter = nets, ""
+	s := Dnsmasq(r, dir, user, group)
+	s = strings.Replace(s, "port=53\n", fmt.Sprintf("port=%d\n", OpenPort), 1)
+	return strings.Replace(s, fmt.Sprintf("local=/%s/\n", r.Config.Domain), fmt.Sprintf("server=/%[1]s/%[2]s\nrebind-domain-ok=/%[1]s/\n", r.Config.Domain, first), 1)
 }

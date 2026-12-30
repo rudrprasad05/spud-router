@@ -17,6 +17,7 @@ keys, the password or update times, add a VPN provider, see what a device connec
 | `GET /api/devices` | Devices with addresses, state and traffic |
 | `GET /api/wan` | Internet connections, and which one is in use |
 | `POST /api/wan/select` | `{"mac":"…"}` uses this connection, `{"mac":""}` returns to automatic |
+| `GET /api/traffic?range=30d` | Speed of each card: `10m`, `24h` or `30d` |
 | `GET /api/usage?days=30` | Data per day, connection and device |
 | `GET /api/pauses` | What has no internet now, by hand and in total |
 | `POST /api/pause` | `{"target":"device:<id>","minutes":60}`, or `"resume":true`. A network is `network:<id>`. Zero minutes is until resumed |

@@ -48,6 +48,20 @@ yes_ "a rule lets one phone in" get phone http://192.168.50.42/
 change "$(cfg managed "$(net full False)")"
 ip link del spudvpn   # the phone itself waits 15 seconds before it opens a new session
 yes_ "a removed VPN interface comes back" in_ phone timeout 50 sh -c 'until ping -c1 -W1 10.8.0.1; do sleep 1; done'
+site() { net full False | sed "s|off=False)|off=False,networks=['$1'])|"; }
+in_ phone ip addr add 10.77.0.1/24 dev lo
+grep >/dev/null "overlaps" <<<"$(api POST plan "$(cfg managed "$(site 192.168.50.0/24)")")" && ok "refuses another house with the same addresses" || die "refuses another house with the same addresses"
+grep >/dev/null "overlaps" <<<"$(api POST plan "$(cfg managed "$(site 203.0.113.0/24)")")$(api POST plan "$(cfg managed "$(site 10.0.0.0/8)")")" && ok "or with those of the VPN" || die "or with those of the VPN"
+change "$(cfg managed "$(site 10.77.0.0/24)")"
+yes_ "home reaches the network behind another router" in_ home $P 10.77.0.1
+yes_ "and is reached from there" in_ phone curl -fsm2 -o /dev/null --interface 10.77.0.1 http://192.168.50.42/
+is "and the panel is, too" "$(in_ phone curl -s -o /dev/null -m2 -w '%{http_code}' --interface 10.77.0.1 http://10.8.0.1:8480/)" 200
+in_ isp ip addr add 10.77.0.7/32 dev lo
+no_ "a forged address of that network opens nothing" in_ isp curl -fsm2 --interface 10.77.0.7 http://203.0.113.2:8480/
+ip route del 10.77.0.0/24; for _ in $(seq 50); do ip route | grep >/dev/null 10.77.0.0 && break; sleep .5; done
+yes_ "a removed route comes back" in_ home $P 10.77.0.1
+change "$(cfg managed "$(net full False)")"
+is "without the network its route is gone" "$(ip route | grep -c 10.77.0.0)" 0
 change "$(cfg managed "$(net full True)")"
 no_ "a device can be switched off" in_ phone $P 10.8.0.1
 change "$(cfg managed "c['rules']=[]; c['limits']=[]")"

@@ -91,6 +91,9 @@ The VPN is an ordinary network whose card is the WireGuard interface `spudvpn`. 
 device's private key, shows it once and forgets it. The router's own key is in `/data/vpn.json` and
 in no backup. Source addresses of the VPN are only accepted from its interface.
 
+Networks behind a remote device get a route into the tunnel. They must not overlap any network of
+this router. Their addresses, too, are only accepted from the tunnel, and they get no internet here.
+
 ### VPN providers
 
 Each provider is an interface `spudc-<id>` with a routing table of its own. It is used only by the
@@ -108,7 +111,8 @@ one that is already in use. Such a port ends with its lease.
 
 dnsmasq answers. Two things it cannot do are done beside it: a forwarder on `127.8.4.80:5300`
 that only speaks TLS and never falls back to plain text, and block lists. A list becomes one file of
-names, which dnsmasq checks and loads. 240,000 names take about 25 MB and a third of a second.
+names, which dnsmasq checks and loads. Exempt devices are redirected to a second dnsmasq on port
+5354 that has no list and asks the first one for the names of home. 240,000 names take about 25 MB and a third of a second.
 
 ## Speed limits
 
@@ -176,7 +180,7 @@ never forwards unfiltered. It needs `nft` on the host and does nothing without i
 ## Limits
 
 - IPv4 only. IPv6 is not routed.
-- Traffic charts are kept in memory: 10 minutes in detail, 24 hours by minute. Data totals are written to disk every minute, so a power cut can lose that much.
+- Traffic charts of 10 minutes and 24 hours are kept in memory. The one of 30 days is on disk, by hour. Data totals are written to disk every minute, so a power cut can lose that much.
 - Balancing spreads devices over connections. A single download does not get faster.
 - `ip_forward` must be on. Docker does this on the host by default. With several connections, `rp_filter` must be 0 or 2. The panel warns otherwise.
 - Not tested on real hardware beyond one Raspberry Pi 5.

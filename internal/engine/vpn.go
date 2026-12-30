@@ -7,6 +7,8 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -103,6 +105,43 @@ func (e *Engine) ensureVPN(ctx context.Context, c config.Config, want *owned) er
 	return nil
 }
 
+// siteProto marks our routes to networks behind remote devices.
+const siteProto = 84
+
+func siteRoutes() ([]netlink.Route, netlink.Link, error) {
+	l, err := netlink.LinkByName(render.VPNLink)
+	if err != nil {
+		return nil, nil, err
+	}
+	rs, err := netlink.RouteListFiltered(netlink.FAMILY_V4, &netlink.Route{LinkIndex: l.Attrs().Index, Protocol: siteProto}, netlink.RT_FILTER_OIF|netlink.RT_FILTER_PROTOCOL)
+	return rs, l, err
+}
+
+// ensureSites routes the networks behind remote devices into the tunnel. The routes disappear
+// with the interface.
+func ensureSites(c config.Config) error {
+	have, l, err := siteRoutes()
+	if err != nil {
+		return err
+	}
+	want := map[string]bool{}
+	for _, s := range c.Sites() {
+		want[s.String()] = true
+		dst := net.IPNet{IP: s.Addr().AsSlice(), Mask: net.CIDRMask(s.Bits(), 32)}
+		if err := netlink.RouteReplace(&netlink.Route{LinkIndex: l.Attrs().Index, Dst: &dst, Protocol: siteProto, Scope: netlink.SCOPE_LINK}); err != nil {
+			return fmt.Errorf("route to %s: %w", s, err)
+		}
+	}
+	for _, r := range have {
+		if r.Dst != nil && !want[r.Dst.String()] {
+			if err := netlink.RouteDel(&r); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // Remote is what the kernel knows about a VPN device.
 type Remote struct {
 	Key       string `json:"key"`
@@ -166,12 +205,18 @@ func (e *Engine) vpnDrift(ctx context.Context, c config.Config) string {
 		if p.Off {
 			continue
 		}
-		if n++; have[p.Key] != p.IP+"/32" {
+		n++
+		got := strings.Split(have[p.Key], ",")
+		slices.Sort(got)
+		if all := append([]string{p.IP + "/32"}, p.Networks...); !slices.Equal(got, slices.Sorted(slices.Values(all))) {
 			return "the VPN devices were changed by another program"
 		}
 	}
 	if n != len(have) || port != strconv.Itoa(c.VPN.Port) {
 		return "the VPN settings were changed by another program"
+	}
+	if rs, _, err := siteRoutes(); err != nil || len(rs) != len(c.Sites()) {
+		return "a route to a network behind the VPN was removed by another program"
 	}
 	return ""
 }
