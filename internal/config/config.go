@@ -57,6 +57,7 @@ type Config struct {
 	ContainerPorts  []OpenPort `json:"containerPorts"`
 	// AskNew gives devices no internet until the owner marks them as known.
 	AskNew    bool       `json:"askNew"`
+	VPN       VPN        `json:"vpn"`
 	Blocked   []string   `json:"blocked"` // device ids: a MAC, or "ip:<address>"
 	WANs      []WAN      `json:"wans"`    // internet connections, most wanted first
 	Limits    []Limit    `json:"limits"`
@@ -272,6 +273,7 @@ func Normalize(c Config) Config {
 	for i := range c.DNS.Zones {
 		c.DNS.Zones[i].Domain = strings.ToLower(strings.TrimSpace(c.DNS.Zones[i].Domain))
 	}
+	c.VPN.Peers = append([]Peer{}, c.VPN.Peers...)
 	c.Blocked = append([]string{}, c.Blocked...)
 	for i := range c.Blocked {
 		c.Blocked[i] = strings.ToLower(c.Blocked[i])
@@ -440,7 +442,11 @@ func (c Config) Validate() error {
 		if !ValidLabel(n.Name) {
 			bad("network name %q is not usable", n.Name)
 		}
-		if !macRE.MatchString(n.Parent) {
+		if n.VPN() {
+			if n.VLAN != 0 || n.DHCP.Mode != ServiceOff {
+				bad("%s: a VPN has no VLAN and no DHCP", n.Name)
+			}
+		} else if !macRE.MatchString(n.Parent) {
 			bad("%s: choose a network card", n.Name)
 		} else if r := c.Interfaces[n.Parent]; r != RoleLAN {
 			bad("%s: its network card must have the LAN role", n.Name)
@@ -565,6 +571,7 @@ func (c Config) Validate() error {
 		names[k] = true
 	}
 	names = map[string]bool{}
+	c.validateVPN(bad)
 	for _, r := range c.Rules {
 		if names[r.Name] {
 			bad("two rules are called %q", r.Name)
@@ -601,7 +608,7 @@ func (c Config) Validate() error {
 			}
 		}
 	}
-	for _, o := range c.OpenPorts {
+	for _, o := range c.Open() {
 		if !ValidLabel(o.Name) || !validProto(o.Proto) || !validPort(o.Port) {
 			bad("open port %q: needs a name, TCP or UDP, and a port from 1 to 65535", o.Name)
 		}

@@ -111,6 +111,11 @@ func (e *Engine) execute(c config.Config) error {
 		want.Links = append(want.Links, q)
 	}
 	for _, n := range r.Nets {
+		if n.VPN() {
+			if err := e.ensureVPN(ctx, c, &want); err != nil {
+				return fmt.Errorf("%s: %w", n.Name, err)
+			}
+		}
 		if err := e.ensureNet(n, &want); err != nil {
 			return fmt.Errorf("%s: %w", n.Name, err)
 		}
@@ -334,6 +339,9 @@ func (e *Engine) drift(r render.Resolved, ifs []netstate.Interface) string {
 		if !ok {
 			return n.Name + " lost its address"
 		}
+	}
+	if why := e.vpnDrift(ctx, r.Config); why != "" {
+		return why
 	}
 	if why := e.routeDrift(r); why != "" {
 		return why

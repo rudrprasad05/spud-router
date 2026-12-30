@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   deviceName,
+  freeAddress,
+  networkOf,
+  peerFile,
+  removeNetwork,
   inside,
   intToIp,
   ipToInt,
@@ -29,6 +33,48 @@ describe("addresses", () => {
     expect(inside("192.168.50.1/24", "192.168.50.255")).toBe(false);
     expect(inside("192.168.50.1/24", "192.168.50.7")).toBe(true);
     expect(inside("192.168.50.1/24", "192.168.51.7")).toBe(false);
+  });
+});
+
+describe("remote access", () => {
+  it("finds a free address", () => {
+    expect(freeAddress("10.8.0.1/24", ["10.8.0.2", "10.8.0.4"])).toBe(
+      "10.8.0.3",
+    );
+    expect(freeAddress("10.8.0.1/30", ["10.8.0.2"])).toBeNull();
+  });
+  it("writes the network of an address", () =>
+    expect(networkOf("192.168.50.1/23")).toBe("192.168.50.0/23"));
+  it("puts IPv6 hosts in brackets", () =>
+    expect(
+      peerFile({
+        privateKey: "a",
+        ip: "10.8.0.2",
+        dns: "10.8.0.1",
+        serverKey: "b",
+        host: "2001:db8::1",
+        port: 51820,
+        allowed: ["0.0.0.0/0"],
+      }),
+    ).toContain("Endpoint = [2001:db8::1]:51820\n"));
+  it("removes everything that names a network", () => {
+    const c = {
+      networks: [{ id: "a" }, { id: "b" }],
+      rules: [
+        { from: "a", to: "b" },
+        { from: "b", to: "internet" },
+      ],
+      limits: [{ target: "network:a" }],
+      schedules: [
+        { targets: ["network:a"] },
+        { targets: ["network:a", "network:b"] },
+      ],
+    } as unknown as Config;
+    removeNetwork(c, "a");
+    expect([c.networks, c.rules, c.limits].map((l) => l.length)).toEqual([
+      1, 1, 0,
+    ]);
+    expect(c.schedules).toEqual([{ targets: ["network:b"] }]);
   });
 });
 

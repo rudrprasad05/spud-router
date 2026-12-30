@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const [base, password, out] = process.argv.slice(2);
-const pages = ["", "devices", "usage", "activity", "tools", "internet", "limits", "interfaces", "networks", "firewall", "connect", "settings"];
+const pages = ["", "devices", "usage", "activity", "tools", "internet", "limits", "interfaces", "networks", "vpn", "firewall", "connect", "settings"];
 const profile = mkdtempSync(join(tmpdir(), "panel-"));
 mkdirSync(out, { recursive: true });
 const chrome = spawn(process.env.CHROME ?? "google-chrome", ["--headless=new", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
@@ -56,6 +56,19 @@ for (const [name, width] of [["wide", 1280], ["phone", 390], ["dark", 1280]]) {
     writeFileSync(join(out, `${page.replace(" ", "-")}.png`), Buffer.from(data, "base64"));
   }
 }
+// Add a VPN device the way a person does, up to its QR code.
+page = "vpn-code";
+await send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "light" }] });
+await send("Page.navigate", { url: `${base}/vpn` });
+await wait(1500);
+await run(`document.querySelector("input[placeholder='My phone']").focus()`);
+await send("Input.insertText", { text: "New phone" });
+await run(`[...document.querySelectorAll("button")].find((b) => b.textContent === "Add device").click()`);
+await wait(1200);
+if (!(await run(`!!document.querySelector("[role=img] svg")`))) problems.push("vpn-code: no QR code");
+const { data: code } = await send("Page.captureScreenshot", { format: "png" });
+writeFileSync(join(out, "vpn-code.png"), Buffer.from(code, "base64"));
 ws.close(); chrome.kill(); await wait(500);
 rmSync(profile, { recursive: true, force: true, maxRetries: 3 });
 for (const p of new Set(problems)) console.log("PROBLEM", p);

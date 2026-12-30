@@ -13,6 +13,7 @@ import (
 
 	"github.com/rudrprasad05/spud-router/internal/config"
 	"github.com/rudrprasad05/spud-router/internal/ddns"
+	"github.com/rudrprasad05/spud-router/internal/engine"
 	"github.com/rudrprasad05/spud-router/internal/events"
 	"github.com/rudrprasad05/spud-router/internal/exposure"
 	"github.com/rudrprasad05/spud-router/internal/netstate"
@@ -27,7 +28,7 @@ const (
 
 // ownerOnly names what no API key may touch: secrets, sign-in, and other people's traffic.
 func ownerOnly(path string) bool {
-	return slices.Contains([]string{"/api/keys", "/api/password", "/api/logout", "/api/notify", "/api/ddns", "/api/tools/capture"}, path) ||
+	return slices.Contains([]string{"/api/keys", "/api/password", "/api/logout", "/api/notify", "/api/ddns", "/api/vpn/keys", "/api/tools/capture"}, path) ||
 		strings.HasPrefix(path, "/api/keys/") || strings.HasPrefix(path, "/api/notify/")
 }
 
@@ -99,6 +100,23 @@ func (s *Server) features(mux *http.ServeMux) {
 		reply(w, 200, out)
 	})
 
+	mux.HandleFunc("GET /api/vpn", func(w http.ResponseWriter, r *http.Request) {
+		key, err := s.Engine.VPNPublicKey()
+		if err != nil {
+			fail(w, 500, err.Error())
+			return
+		}
+		reply(w, 200, map[string]any{"key": key, "devices": s.Engine.Remotes(r.Context())})
+	})
+	// The private half goes to the panel once, for the device's settings, and is not kept.
+	mux.HandleFunc("POST /api/vpn/keys", func(w http.ResponseWriter, _ *http.Request) {
+		private, public, err := engine.NewKeys()
+		if err != nil {
+			fail(w, 500, err.Error())
+			return
+		}
+		reply(w, 200, map[string]string{"private": private, "public": public})
+	})
 	mux.HandleFunc("GET /api/keys", func(w http.ResponseWriter, _ *http.Request) { reply(w, 200, s.Auth.Keys()) })
 	mux.HandleFunc("POST /api/keys", func(w http.ResponseWriter, r *http.Request) {
 		var b struct {

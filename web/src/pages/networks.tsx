@@ -33,6 +33,7 @@ import {
   intToIp,
   isCard,
   range,
+  removeNetwork,
   useDevices,
   useInterfaces,
   type Access,
@@ -43,7 +44,7 @@ import {
 } from "@/lib/api";
 import { useDraft } from "@/lib/draft";
 
-const ACCESS: { value: Access; label: string; hint: string }[] = [
+export const ACCESS: { value: Access; label: string; hint: string }[] = [
   {
     value: "full",
     label: "Everything",
@@ -87,7 +88,7 @@ function blank(config: Config, ifs: Interface[]): Network {
       address = `192.168.${i}.1/24`;
   return {
     id: "",
-    name: config.networks.length ? "" : "Home",
+    name: config.networks.some((n) => n.parent !== "vpn") ? "" : "Home",
     parent: card?.mac ?? "",
     vlan: free ? 0 : Math.max(10, ...config.networks.map((n) => n.vlan + 10)),
     address,
@@ -330,6 +331,7 @@ export function NetworksPage() {
         <LoadingRows />
       </Page>
     );
+  const nets = config.networks.filter((n) => n.parent !== "vpn");
   const hasLan = ifs.some((i) => config.interfaces[i.mac] === "lan");
   const add = () =>
     hasLan
@@ -348,14 +350,14 @@ export function NetworksPage() {
           </Button>
         }
       />
-      {config.networks.length === 0 ? (
+      {nets.length === 0 ? (
         <EmptyState
           icon={<NetIcon />}
           title="No networks yet"
           description="Start with the one your devices use now. The form fills in the address this router already has."
         />
       ) : null}
-      {config.networks.map((n) => {
+      {nets.map((n) => {
         const card = ifs.find((i) => i.mac === n.parent);
         return (
           <Panel
@@ -379,14 +381,7 @@ export function NetworksPage() {
                   variant="ghost"
                   size="icon"
                   aria-label={`Remove ${n.name}`}
-                  onClick={() =>
-                    edit(
-                      (c) =>
-                        void (c.networks = c.networks.filter(
-                          (x) => x.id !== n.id,
-                        )),
-                    )
-                  }
+                  onClick={() => edit((c) => removeNetwork(c, n.id))}
                 >
                   <Trash2 />
                 </Button>

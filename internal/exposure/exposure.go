@@ -121,14 +121,14 @@ func Report(c config.Config, containers, listening []Port) []Port {
 			continue // Docker's own helper for the same port
 		}
 		p.Open = !managed
-		for _, o := range c.OpenPorts {
+		for _, o := range c.Open() {
 			if o.Proto == p.Proto && o.Port == p.Port {
 				p.Open, p.Name = true, o.Name
 			}
 		}
 		out = append(out, p)
 	}
-	for _, o := range c.OpenPorts { // open in the firewall, so whatever starts there is reachable
+	for _, o := range c.Open() { // open in the firewall, so whatever starts there is reachable
 		if k := o.Proto + strconv.Itoa(o.Port); managed && !heard[k] && !published[k] {
 			out = append(out, Port{Proto: o.Proto, Port: o.Port, Last: o.Port, Kind: "router", Name: o.Name, Open: true, Idle: true})
 		}

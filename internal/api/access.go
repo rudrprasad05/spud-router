@@ -32,6 +32,11 @@ func allowed(index int, from netip.Addr, ifs []netstate.Interface, c config.Conf
 	if index == 1 { // the loopback interface always has this number
 		return true
 	}
+	// The kernel names the outer card for WireGuard traffic. Our firewall drops these source
+	// addresses unless they came through the tunnel, so here the address is proof.
+	if n := c.VPNNetwork(); n != nil && c.Mode == config.ModeManaged && from.Is4() && n.Prefix().Contains(from) {
+		return true
+	}
 	for _, i := range ifs {
 		if i.Index != index {
 			continue

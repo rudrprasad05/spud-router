@@ -306,7 +306,7 @@ func (e *Engine) resolve(c config.Config) (render.Resolved, []netstate.Interface
 	}
 	for _, i := range ifs {
 		// A tunnel that carries the default route is somebody's internet, not a part of the home.
-		if i.Kind == "container" && i.Master == "" || i.Kind == "tunnel" && !i.HasDefault || i.Kind == "macvlan" && role[i.Parent] == config.RoleLAN {
+		if i.Kind == "container" && i.Master == "" || i.Kind == "tunnel" && !i.HasDefault && i.Name != render.VPNLink || i.Kind == "macvlan" && role[i.Parent] == config.RoleLAN {
 			if i.Kind != "container" || !strings.HasPrefix(i.Name, "veth") {
 				r.Trusted = append(r.Trusted, i.Name)
 			}
@@ -337,6 +337,10 @@ func (e *Engine) resolve(c config.Config) (render.Resolved, []netstate.Interface
 	}
 	var missing []string
 	for _, n := range c.Networks {
+		if n.VPN() {
+			r.Nets = append(r.Nets, render.Net{Network: n, Parent: render.VPNLink, Link: render.VPNLink})
+			continue
+		}
 		p, ok := byMAC[n.Parent]
 		if !ok {
 			missing = append(missing, n.Name)
@@ -501,6 +505,9 @@ func (e *Engine) plan(ctx context.Context, c config.Config, found map[string][]s
 	}
 	if c.DNS.Mode == config.ServiceBuiltin && len(r.Nets) > 0 && !(e.dns.alive() && e.dns.dns) && netstate.PortInUse(53) {
 		fail("Another program on this router already serves DNS (port 53). Set DNS to “Another server”, or stop that program first.")
+	}
+	if c.VPNNetwork() != nil && (old.VPNNetwork() == nil || old.VPN.Port != c.VPN.Port) && netstate.PortInUse(c.VPN.Port) {
+		fail("Another program on this router already uses port %d. Choose another port for the VPN.", c.VPN.Port)
 	}
 	if len(p.Errors) == 0 {
 		if out, err := run(ctx, p.NFT, "nft", "-c", "-f", "-"); err != nil {
@@ -741,6 +748,13 @@ func Describe(a, b config.Config) []string {
 		} else {
 			add("Let the internet reach every port that Docker publishes")
 		}
+	}
+	diff(a.VPN.Peers, b.VPN.Peers, func(p config.Peer) (string, string) { return p.Key, "VPN device " + p.Name }, add)
+	if a.VPN.Port != b.VPN.Port && b.VPNNetwork() != nil {
+		add("Use port %d for the VPN", b.VPN.Port)
+	}
+	if a.VPN.Host != b.VPN.Host {
+		add("Change the public name of the VPN")
 	}
 	diff(a.ContainerPorts, b.ContainerPorts, func(o config.OpenPort) (string, string) {
 		return o.Proto + strconv.Itoa(o.Port), fmt.Sprintf("open container port %s/%d", o.Proto, o.Port)

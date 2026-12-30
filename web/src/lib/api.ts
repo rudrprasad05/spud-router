@@ -94,6 +94,17 @@ export type PublicName = {
   error: string;
 };
 export type Hop = { ttl: number; address: string; ms: number };
+export type Peer = { name: string; key: string; ip: string; off: boolean };
+export type VpnStatus = {
+  key: string;
+  devices: {
+    key: string;
+    endpoint: string;
+    handshake: number;
+    down: number;
+    up: number;
+  }[];
+};
 export type OpenPort = { name: string; proto: string; port: number };
 export type Config = {
   revision: number;
@@ -110,6 +121,7 @@ export type Config = {
   reservations: Reservation[];
   forwards: Forward[];
   openPorts: OpenPort[];
+  vpn: { port: number; host: string; peers: Peer[] };
   rules: Rule[];
   closeContainers: boolean;
   containerPorts: OpenPort[];
@@ -348,6 +360,7 @@ export const useUsage = (days: number) =>
     queryFn: () => api<Usage>("GET", `usage?days=${days}`),
     refetchInterval: 15_000,
   });
+export const useVpn = () => useQuery(get<VpnStatus>("vpn", 5000));
 export const usePauses = () => useQuery(get<Pauses>("pauses", 6000));
 export const useExposure = () => useQuery(get<Exposure>("exposure", 15_000));
 export const useKeys = () => useQuery(get<ApiKey[]>("keys", false));
@@ -391,6 +404,52 @@ export function setLimit(c: Config, l: Limit) {
   c.limits = c.limits.filter((x) => x.target !== l.target);
   if (l.down || l.up) c.limits.push(l);
 }
+
+/** Removes a network together with everything that names it. */
+export function removeNetwork(c: Config, id: string) {
+  const gone = `network:${id}`;
+  c.networks = c.networks.filter((n) => n.id !== id);
+  c.rules = c.rules.filter((r) => r.from !== id && r.to !== id);
+  c.limits = c.limits.filter((l) => l.target !== gone);
+  for (const s of c.schedules) s.targets = s.targets.filter((t) => t !== gone);
+  c.schedules = c.schedules.filter((s) => s.targets.length > 0);
+}
+/** The first address of a network that neither the router nor a listed device uses. */
+export function freeAddress(address: string, used: string[]): string | null {
+  const r = range(address);
+  if (!r) return null;
+  const taken = new Set([address.split("/")[0], ...used].map(ipToInt));
+  for (let n = r.first; n <= r.last; n++) if (!taken.has(n)) return intToIp(n);
+  return null;
+}
+/** What a WireGuard app needs, as a file or QR code. */
+export function peerFile(o: {
+  privateKey: string;
+  ip: string;
+  dns: string;
+  serverKey: string;
+  host: string;
+  port: number;
+  allowed: string[];
+}) {
+  const host = o.host.includes(":") ? `[${o.host}]` : o.host;
+  return `[Interface]
+PrivateKey = ${o.privateKey}
+Address = ${o.ip}/32
+DNS = ${o.dns}
+
+[Peer]
+PublicKey = ${o.serverKey}
+Endpoint = ${host}:${o.port}
+AllowedIPs = ${o.allowed.join(", ")}
+PersistentKeepalive = 25
+`;
+}
+/** The network an address with prefix belongs to: 192.168.1.1/24 is in 192.168.1.0/24. */
+export const networkOf = (address: string) => {
+  const r = range(address);
+  return r ? `${intToIp(r.first - 1)}/${address.split("/")[1]}` : address;
+};
 
 /** A port or range from text such as "80" or "8000-8010". */
 export function portRange(s: string): [number, number] | null {

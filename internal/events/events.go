@@ -3,6 +3,7 @@ package events
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync"
@@ -57,6 +58,18 @@ func (l *Log) List() []Event {
 		out[len(l.list)-1-i] = e
 	}
 	return out
+}
+
+// ReadJSON reports whether the file exists, and fails if it cannot be read.
+func ReadJSON(path string, v any) (bool, error) {
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, json.Unmarshal(b, v)
 }
 
 // SetAside renames a damaged file, so a fresh one can be written and the old one examined.

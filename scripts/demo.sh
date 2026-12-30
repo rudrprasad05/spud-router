@@ -3,11 +3,13 @@
 in_ home ip addr add 192.168.50.42/24 dev eth0; in_ home ip route add default via 192.168.50.1
 in_ guest ip addr add 192.168.60.77/24 dev eth0; in_ guest ip route add default via 192.168.60.1
 in_ home ip addr add 192.168.50.51/24 dev eth0
-change "$(cfg managed "c['forwards']=[dict(name='Game server',proto='both',port=27015,portEnd=27020,toIp='192.168.50.42',toPort=27015,source='',off=False),
+change "$(cfg managed "c['networks'].append(dict(id='vpn',name='VPN',parent='vpn',vlan=0,address='10.8.0.1/24',access='full',dhcp=dict(mode='off',start='',end='',leaseMinutes=0,dns=[])))
+c['vpn']=dict(port=51821,host='home.example.org',peers=[dict(name='Phone',key='$(wg genkey | wg pubkey)',ip='10.8.0.2',off=False)])
+c['forwards']=[dict(name='Game server',proto='both',port=27015,portEnd=27020,toIp='192.168.50.42',toPort=27015,source='',off=False),
  dict(name='Camera',proto='tcp',port=8443,portEnd=0,toIp='192.168.50.51',toPort=443,source='198.51.100.0/24',off=True)]
 c['rules']=[dict(name='Guests may print',action='allow',**{'from':'guest'},fromIp='',to='home',toIp='192.168.50.51',proto='tcp',ports='631, 9100',off=False),
  dict(name='No mail from guests',action='deny',**{'from':'guest'},fromIp='',to='internet',toIp='',proto='tcp',ports='25',off=False)]
-c['openPorts']=[dict(name='VPN',proto='udp',port=51820)]
+c['openPorts']=[dict(name='VPN',proto='udp',port=51820)] and []
 c['dns']['records']=[dict(name='*.apps.lan',ip='192.168.50.8')]; c['dns']['zones']=[dict(domain='corp.example',server='10.0.0.53')]
 c['wans']=[dict(mac='$wan',name='Fibre',down=0,up=0,minDown=0,dataGb=300,resetDay=1,atLimit='switch')]
 c['limits']=[dict(target='network:guest',down=20000,up=5000)]")"

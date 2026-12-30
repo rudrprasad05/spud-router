@@ -66,6 +66,21 @@ func LinkName(parent string, vlan int) string {
 	return fmt.Sprintf("%s.%d", parent[len(parent)-9:], vlan) // the end differs between USB cards
 }
 
+// VPNLink is the WireGuard interface of this router.
+const VPNLink = "spudvpn"
+
+// WireGuard renders the settings of the VPN for the wg tool.
+func WireGuard(c config.Config, private string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "[Interface]\nPrivateKey = %s\nListenPort = %d\n", private, c.VPN.Port)
+	for _, p := range c.VPN.Peers {
+		if !p.Off {
+			fmt.Fprintf(&b, "[Peer]\nPublicKey = %s\nAllowedIPs = %s/32\n", p.Key, p.IP)
+		}
+	}
+	return b.String()
+}
+
 // trustedNames covers container networks and tunnels that appear after the rules were written.
 var trustedNames = []string{"docker*", "br-*", "podman*", "cni*", "virbr*", "lxcbr*", "lxdbr*", "incusbr*", "tailscale*", "zt*"}
 
@@ -150,6 +165,11 @@ func NFT(r Resolved) string {
 	marks(&b, r)
 
 	p("\tchain input {\n\t\ttype filter hook input priority filter - 5; policy accept;")
+	for _, n := range r.Nets {
+		if n.VPN() { // the panel trusts these addresses, so they must have come through the tunnel
+			p("\t\tiifname != { \"lo\", %q } ip saddr %s counter drop", n.Link, n.Prefix().Masked())
+		}
+	}
 	p("\t\tiifname @lan ether saddr @blocked_mac drop")
 	p("\t\tiifname @lan ip saddr @blocked_ip drop")
 	p("\t\tct state established,related accept")
@@ -170,7 +190,7 @@ func NFT(r Resolved) string {
 	p("\t\tmeta l4proto { icmp, ipv6-icmp } accept")
 	p("\t\tudp sport 67 udp dport 68 accept")
 	p("\t\tudp sport 547 udp dport 546 accept")
-	for _, o := range r.Config.OpenPorts {
+	for _, o := range r.Config.Open() {
 		p("\t\t%s dport %d accept", o.Proto, o.Port)
 	}
 	p("\t\tcounter drop\n\t}")
@@ -245,6 +265,11 @@ func NFT(r Resolved) string {
 	p("\t\tiifname @wan oifname @lan update @down { iifname . ip daddr counter }")
 	// Lines such as PPPoE carry smaller packets than the home network.
 	p("\t\toifname @wan tcp flags syn tcp option maxseg size set rt mtu")
+	for _, n := range r.Nets {
+		if n.VPN() {
+			p("\t\toifname %q tcp flags syn tcp option maxseg size set rt mtu", n.Link)
+		}
+	}
 	classify(p, r)
 	p("\t}")
 
